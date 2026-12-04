@@ -14,6 +14,8 @@ export interface CodeLines {
   readonly docs: LineCount;
   readonly generatedFiles: number;
   readonly binaryFiles: number;
+  /** Lines of files cut from the recorded lists: their class is unknown. Absent when nothing was cut. */
+  readonly unlisted?: LineCount;
 }
 
 /**
@@ -76,7 +78,10 @@ export function codeLines(projects: readonly ProjectCode[]): CodeLines {
   };
   let generatedFiles = 0;
   let binaryFiles = 0;
+  const unlisted = { added: 0, deleted: 0 };
   for (const project of projects) {
+    unlisted.added += project.unlisted?.added ?? 0;
+    unlisted.deleted += project.unlisted?.deleted ?? 0;
     for (const file of project.files) {
       const kind = classify(file.path);
       if (kind === 'generated') {
@@ -89,5 +94,6 @@ export function codeLines(projects: readonly ProjectCode[]): CodeLines {
       }
     }
   }
-  return { ...lines, generatedFiles, binaryFiles };
+  const cut = projects.some((project) => project.unlisted !== undefined);
+  return { ...lines, generatedFiles, binaryFiles, ...(cut ? { unlisted } : {}) };
 }

@@ -6,7 +6,7 @@ import type {
   ProgressRecord,
   ProjectCode,
 } from '../../domain/progress/progress-records.js';
-import { fileList } from '../../domain/progress/progress-records.js';
+import { fileList, MAX_RECORDED_FILE_BYTES, type UnlistedLines } from '../../domain/progress/progress-records.js';
 import type { Task } from '../../domain/task/task.js';
 import type { CodeMeasurer } from '../ports/code-measurer.js';
 import type { ProjectPlans } from '../ports/project-plans.js';
@@ -15,7 +15,9 @@ import { nearOf, type WorkingCopy } from '../shared/working-copy.js';
 /**
  * Code volume of a task by project, measured right before it closes
  * (task-cards spec): recorded commits still reachable from `HEAD`, else the
- * author's commits since the base, plus what is not committed yet.
+ * author's commits since the base, plus what is not committed yet. The
+ * projects share the size of the one `code.measured` record; the lines that
+ * recorded commits could not list stay in `unlisted`.
  */
 export class CodeVolumeService {
   constructor(
@@ -25,20 +27,21 @@ export class CodeVolumeService {
 
   measure(task: Task, records: readonly ProgressRecord[], where: WorkingCopy = {}): ProjectCode[] {
     const readings = this.plans.archives(task.projects, { ...nearOf(where), changes: task.changes });
+    const budget = MAX_RECORDED_FILE_BYTES / Math.max(1, task.projects.length);
     return task.projects.map(({ value: project }) => {
       const root = readings.find((reading) => reading.project.value === project)?.root;
       if (root === undefined) {
         return unknown(project, 'not-on-this-machine');
       }
       try {
-        return this.project(project, root, records);
+        return this.project(project, root, records, budget);
       } catch {
         return unknown(project, 'git-failed');
       }
     });
   }
 
-  private project(project: string, root: string, records: readonly ProgressRecord[]): ProjectCode {
+  private project(project: string, root: string, records: readonly ProgressRecord[], budget: number): ProjectCode {
     const uncommitted = this.git.uncommitted(root);
     if (uncommitted === undefined) {
       return unknown(project, 'not-a-git-repository');
@@ -58,7 +61,10 @@ export class CodeVolumeService {
       return {
         project,
         source: 'commits',
-        ...fileList(mergeFiles([...counted.map((commit) => commit.data.files), ...missing.map((commit) => commit.files), uncommitted])),
+        ...fileList(mergeFiles([...counted.map((commit) => commit.data.files), ...missing.map((commit) => commit.files), uncommitted]), {
+          budget,
+          ...unlistedOf(counted),
+        }),
         ...(verifiable ? {} : { unverified: true }),
         ...(unreachable === undefined ? {} : { unreachable }),
         ...(uncovered === undefined ? {} : { uncovered }),
@@ -74,8 +80,17 @@ export class CodeVolumeService {
     if (authored === undefined) {
       return unknown(project, 'git-failed');
     }
-    return { project, source: 'snapshots', ...fileList(mergeFiles([...authored.map((commit) => commit.files), uncommitted])) };
+    return { project, source: 'snapshots', ...fileList(mergeFiles([...authored.map((commit) => commit.files), uncommitted]), { budget }) };
   }
+}
+
+/** The lines the counted commits cut from their own lists; nothing when none was cut. */
+function unlistedOf(commits: readonly CommitRecorded[]): { unlisted?: UnlistedLines } {
+  const cut = commits.flatMap((commit) => (commit.data.unlisted === undefined ? [] : [commit.data.unlisted]));
+  if (cut.length === 0) {
+    return {};
+  }
+  return { unlisted: { added: cut.reduce((sum, u) => sum + u.added, 0), deleted: cut.reduce((sum, u) => sum + u.deleted, 0) } };
 }
 
 /** `HEAD` when the task started, else at the first checkpoint of the project. */

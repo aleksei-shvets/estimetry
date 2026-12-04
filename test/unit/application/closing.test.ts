@@ -1,5 +1,6 @@
 import { InMemoryInstallVersions } from '../../support/in-memory-files.js';
 import { beforeEach, describe, expect, it } from 'vitest';
+import { MAX_LINE_BYTES } from '../../../src/infrastructure/fs/jsonl.js';
 import { createEstimetry, type Estimetry } from '../../../src/application/estimetry.js';
 import { Estimate } from '../../../src/domain/estimate/estimate.js';
 import { EstimatePart } from '../../../src/domain/estimate/estimate-part.js';
@@ -196,6 +197,36 @@ describe('close', () => {
     // c2 recorded and reachable, x9 never recorded but the author's: both count; c1 was rewritten.
     expect(card?.code?.lines).toMatchObject({ production: { added: 16 }, tests: { added: 5 } });
     expect(card?.code?.projects).toEqual([{ source: 'commits', unreachable: 1, uncovered: 1, truncated: false }]);
+  });
+
+  it('closes a task of thousands of files: code.measured fits a journal line, the lines of cut lists are kept', () => {
+    startedTask();
+    const path = (i: number) => `src/main/kotlin/${'module/'.repeat(12)}DocumentCatalogService${i}.kt`;
+    journal.appendRecord({
+      schemaVersion: 1,
+      id: 'c-big',
+      ts: time('09:30').toISOString(),
+      type: 'commit.recorded',
+      author: 'dev@example.com',
+      task: 'T-1',
+      project: 'api',
+      data: {
+        source: 'git', sha: 'c1', parents: ['h0'], patchId: 'p-c1', authoredAt: time('09:30').toISOString(), committedAt: time('09:30').toISOString(),
+        files: [{ path: path(0), added: 1, deleted: 0 }], fileCount: 900, truncated: true, unlisted: { added: 500, deleted: 20 },
+      },
+    } as CommitRecorded);
+    closing.code.reachableShas.set(ROOT, new Set(['c1']));
+    closing.code.pending.set(ROOT, Array.from({ length: 2000 }, (_, i) => ({ path: path(i + 1), added: 2, deleted: 1 })));
+    app.closing.close({});
+    const measured = journal.readRecords(T('T-1')).find((record) => record.type === 'code.measured');
+    expect(new TextEncoder().encode(JSON.stringify(measured)).length).toBeLessThan(MAX_LINE_BYTES);
+    const card = closing.cards.cards.get('T-1');
+    expect(card?.code?.projects).toEqual([expect.objectContaining({ truncated: true })]);
+    const lines = card?.code?.lines;
+    // Every line is somewhere: in a class or unlisted. The commit's cut lines are among the unlisted.
+    const listed = (lines?.production.added ?? 0) + (lines?.tests.added ?? 0) + (lines?.config.added ?? 0) + (lines?.docs.added ?? 0);
+    expect(listed + (lines?.unlisted?.added ?? 0)).toBe(1 + 500 + 2000 * 2);
+    expect(lines?.unlisted?.added).toBeGreaterThanOrEqual(500);
   });
 
   it('marks a closed task for every later record', () => {
