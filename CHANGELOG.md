@@ -4,6 +4,12 @@ All notable changes to estimetry. Versions follow [semantic versioning](https://
 
 ## Unreleased
 
+## 0.3.2 — 2026-12-04
+
+- **A task with many changed files closes again.** The list of files in a record was cut at 1000 files but not by size, and a journal line holds 64 KiB: in a project with long paths a commit of more than about 550 files was not recorded (the `post-commit` hook gave up, see `errors.log`), and closing a task with a couple of thousand changed files failed every time. Lists are now cut by size too, the most changed files first, and the lines of the files cut away are kept as `unlisted`.
+- The card shows those lines apart, as `+N −M unlisted`: whether they are code, tests or config is not known. The code volume of calibration still counts production and tests only.
+- Commits lost to the limit before are counted at the closing from `git log`, as commits of the author that were not recorded. A task whose closing failed closes with `emt close` after the update; the journal needs no repair.
+
 ## 0.3.1 — 2026-11-22
 
 - `emt calibrate` names the calibration settings in force on its second line, and says when they are the defaults: `Settings: calibration.minTasks 1, calibration.shrink 2 (the defaults); see emt help calibrate.` The first line and `--json` stay as they were.

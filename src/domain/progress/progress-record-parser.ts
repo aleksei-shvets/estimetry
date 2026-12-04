@@ -257,6 +257,11 @@ function files(value: unknown, path: string): Json {
   if (typeof group['truncated'] !== 'boolean') {
     throw new InvalidProgressRecord(`${path}.truncated`, 'must be true or false');
   }
+  if (group['unlisted'] !== undefined) {
+    const unlisted = object(group['unlisted'], `${path}.unlisted`);
+    count(unlisted, 'added', `${path}.unlisted.`);
+    count(unlisted, 'deleted', `${path}.unlisted.`);
+  }
   return group;
 }
 

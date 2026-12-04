@@ -10,6 +10,19 @@ import type { LogSession } from './session-log.js';
 /** Long file lists are cut: the journal stays small, the counts stay exact. */
 export const MAX_RECORDED_FILES = 1000;
 
+/**
+ * Bytes of the file list of one record, as UTF-8 JSON: with the envelope and
+ * the rest of the record it fits a journal line (64 KiB). A path of a deep
+ * project weighs about 120 bytes, so this cut comes before the count one there.
+ */
+export const MAX_RECORDED_FILE_BYTES = 40 * 1024;
+
+/** Lines of files beyond the cut of a list; binary files have none. */
+export interface UnlistedLines {
+  readonly added: number;
+  readonly deleted: number;
+}
+
 export interface FileLines {
   readonly path: string;
   /** Null for a binary file. */
@@ -22,6 +35,8 @@ export interface FileList {
   /** All files, also those beyond the cut. */
   readonly fileCount: number;
   readonly truncated: boolean;
+  /** Lines of the files cut here or in the lists this one was built from; absent when nothing was cut. */
+  readonly unlisted?: UnlistedLines;
 }
 
 export interface ChangeProgress {
@@ -175,11 +190,51 @@ export function isProgressRecordType(type: unknown): type is ProgressRecord['typ
   return typeof type === 'string' && (PROGRESS_RECORD_TYPES as readonly string[]).includes(type);
 }
 
-/** Cuts a file list to the limit, keeping the real count. */
-export function fileList(files: readonly FileLines[]): FileList {
-  return {
-    files: files.slice(0, MAX_RECORDED_FILES),
-    fileCount: files.length,
-    truncated: files.length > MAX_RECORDED_FILES,
+/**
+ * Cuts a file list to fit a record (commit-tracking spec): the most changed
+ * files first, at most `MAX_RECORDED_FILES` of them and `budget` bytes; the
+ * lines of the rest go to `unlisted`, added to the lines `unlisted` carries in
+ * from lists cut before. The real count stays.
+ */
+export function fileList(
+  files: readonly FileLines[],
+  options: { readonly budget?: number; readonly unlisted?: UnlistedLines } = {},
+): FileList {
+  const budget = options.budget ?? MAX_RECORDED_FILE_BYTES;
+  const ordered = files
+    .map((file, index) => ({ file, index }))
+    .sort((a, b) => changed(b.file) - changed(a.file) || a.index - b.index)
+    .map(({ file }) => file);
+  const kept: FileLines[] = [];
+  // `[` and `]`; every file adds itself and a comma.
+  let size = 2;
+  for (const file of ordered) {
+    const next = size + utf8Bytes(JSON.stringify(file)) + (kept.length > 0 ? 1 : 0);
+    if (kept.length >= MAX_RECORDED_FILES || next > budget) {
+      break;
+    }
+    kept.push(file);
+    size = next;
+  }
+  const rest = ordered.slice(kept.length);
+  const unlisted = {
+    added: (options.unlisted?.added ?? 0) + rest.reduce((sum, file) => sum + (file.added ?? 0), 0),
+    deleted: (options.unlisted?.deleted ?? 0) + rest.reduce((sum, file) => sum + (file.deleted ?? 0), 0),
   };
+  const truncated = rest.length > 0 || options.unlisted !== undefined;
+  return { files: kept, fileCount: files.length, truncated, ...(truncated ? { unlisted } : {}) };
+}
+
+function changed(file: FileLines): number {
+  return (file.added ?? 0) + (file.deleted ?? 0);
+}
+
+/** Bytes of a string in UTF-8, without `Buffer`: the domain imports no `node:*`. */
+function utf8Bytes(text: string): number {
+  let bytes = 0;
+  for (const char of text) {
+    const code = char.codePointAt(0) ?? 0;
+    bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+  }
+  return bytes;
 }

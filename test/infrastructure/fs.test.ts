@@ -8,6 +8,7 @@ import { appendJsonLine, LineTooLong, MAX_LINE_BYTES, readJsonLines } from '../.
 import { StorageLayout } from '../../src/infrastructure/fs/storage-layout.js';
 import { FileErrorReporter } from '../../src/infrastructure/system/file-error-reporter.js';
 import { tempDir } from '../support/temp-dir.js';
+import { fileList } from '../../src/domain/progress/progress-records.js';
 
 describe('StorageLayout', () => {
   it('prefers ESTIMETRY_HOME, then XDG_DATA_HOME, then ~/.local/share', () => {
@@ -32,6 +33,14 @@ describe('JSONL journal', () => {
     const file = join(tempDir(), 'T-1.jsonl');
     expect(() => appendJsonLine(file, { big: 'x'.repeat(MAX_LINE_BYTES) })).toThrow(LineTooLong);
     expect(existsSync(file)).toBe(false);
+  });
+
+  it('takes a commit of 600 files with long paths: the file list is cut to fit the line', () => {
+    const file = join(tempDir(), 'T-5.jsonl');
+    const files = Array.from({ length: 600 }, (_, i) => ({ path: `core/src/main/kotlin/${'module/'.repeat(14)}Name${i}.kt`.padEnd(120, 'x'), added: 3, deleted: 1 }));
+    const commit = { schemaVersion: 1, id: 'c-1', ts: '2026-11-18T18:14:08.198Z', type: 'commit.recorded', author: 'dev@example.com', task: 'T-5', project: 'core' };
+    appendJsonLine(file, { ...commit, data: { source: 'git', sha: 'c0ffee', parents: ['h0'], patchId: 'p', authoredAt: commit.ts, committedAt: commit.ts, ...fileList(files) } });
+    expect(readJsonLines(file)).toHaveLength(1);
   });
 
   it('skips a torn last line', () => {

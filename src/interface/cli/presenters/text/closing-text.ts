@@ -73,6 +73,7 @@ export function cardText(card: Card): string {
       'code',
       `production +${l.production.added} −${l.production.deleted}, tests +${l.tests.added} −${l.tests.deleted}, ` +
         `config +${l.config.added}, docs +${l.docs.added}` +
+        `${l.unlisted === undefined ? '' : `, +${l.unlisted.added} −${l.unlisted.deleted} unlisted`}` +
         `${l.generatedFiles > 0 ? `, ${l.generatedFiles} generated files left out` : ''}` +
         `${card.code.projects.some((p) => p.source === 'unknown') ? ' (some projects unknown)' : ''}`,
     ]);
