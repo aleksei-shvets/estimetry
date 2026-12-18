@@ -9,7 +9,7 @@ import { ProjectId } from '../../domain/project/project-id.js';
 import { Timestamp } from '../../domain/shared/timestamp.js';
 import { TaskId } from '../../domain/task/task-id.js';
 import { groupsOf } from '../../domain/estimate/plan-changes.js';
-import { snapshotChanges } from '../../domain/task/task-snapshot.js';
+import { snapshotChanges, snapshotExtraChanges } from '../../domain/task/task-snapshot.js';
 
 /**
  * Status of tasks from their snapshots, without checking the journal: a hook
@@ -58,6 +58,7 @@ export class FileTaskStatusReader implements TaskStatusReader {
       projects: snapshot.projects.map((project) => ProjectId.parse(project)),
       ...listed(groupsOf(snapshot.estimate?.parts), (groups) => ({ groups })),
       ...listed(snapshotChanges(snapshot), (changes) => ({ changes })),
+      ...listed(snapshotExtraChanges(snapshot), (extraChanges) => ({ extraChanges })),
       ...((snapshot.revisions ?? []).some((revision) => revision.spent === 'exclude')
         ? { exclusions: exclusionsOf(snapshot.revisions ?? []) }
         : {}),

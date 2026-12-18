@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { ChangeCompletions } from '../../../src/application/hooks/change-completions.js';
 import { FlowProjectPlans } from '../../../src/application/hooks/flow-plans.js';
-import type { ProgressSeen, ProgressState } from '../../../src/application/ports/progress-state.js';
 import type { TaskSummary } from '../../../src/application/ports/task-status-reader.js';
 import { TaskPlanProgress } from '../../../src/application/task/task-plan-progress.js';
 import { Estimate } from '../../../src/domain/estimate/estimate.js';
@@ -25,21 +24,12 @@ import { ChangeArchives } from '../../../src/application/shared/change-archives.
 import { EventMetaSource } from '../../../src/application/shared/event-meta-source.js';
 import { ProgressLog } from '../../../src/application/hooks/progress-log.js';
 import { SessionId } from '../../../src/domain/measurement/session-id.js';
+import { InMemoryProgressState } from '../../support/hook-fakes.js';
 
 const START = '2026-10-26T18:57:00.000Z';
 const START_MS = Date.parse(START);
 const NOW = Timestamp.parse('2026-11-02T10:00:00.000Z');
 const author = Author.of('dev@example.com');
-
-class InMemoryProgressState implements ProgressState {
-  readonly saved = new Map<string, ProgressSeen>();
-  read(task: TaskId): ProgressSeen | undefined {
-    return this.saved.get(task.toString());
-  }
-  write(task: TaskId, seen: ProgressSeen): void {
-    this.saved.set(task.toString(), seen);
-  }
-}
 
 let files: InMemoryProjectFiles;
 let projects: InMemoryProjectRepository;

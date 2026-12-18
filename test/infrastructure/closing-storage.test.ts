@@ -96,10 +96,23 @@ describe('GitCodeMeasurer', () => {
 });
 
 describe('close proposals', () => {
+  it('keeps the kind of a proposal; a file written before kinds is a completed change', () => {
+    const layout = new StorageLayout(join(tempDir(), 'home'));
+    const proposals = new FileCloseProposals(layout);
+    const at = Timestamp.parse('2026-12-14T05:53:00.000Z');
+    proposals.put(TaskId.parse('T-13'), { kind: 'plan-done', completedAt: at, session: SessionId.parse('s1') });
+    expect(readFileSync(layout.closeProposal('T-13'), 'utf8')).not.toContain('change:');
+    expect(proposals.take(TaskId.parse('T-13'))).toMatchObject({ kind: 'plan-done', completedAt: at });
+    writeFileSync(layout.closeProposal('T-13'), 'schemaVersion: 1\nchange: a\ncompletedAt: 2026-12-14T05:53:00.000Z\nsession: s1\n');
+    expect(proposals.peek(TaskId.parse('T-13'))).toMatchObject({ kind: 'change-completed', change: 'a' });
+    writeFileSync(layout.closeProposal('T-13'), 'schemaVersion: 1\nkind: later\nchange: a\ncompletedAt: 2026-12-14T05:53:00.000Z\nsession: s1\n');
+    expect(proposals.peek(TaskId.parse('T-13'))).toBeUndefined();
+  });
+
   it('hands a proposal out exactly once to parallel processes', async () => {
     const home = join(tempDir(), 'home');
     const layout = new StorageLayout(home);
-    new FileCloseProposals(layout).put(TaskId.parse('T-1'), { change: 'a', completedAt: Timestamp.parse('2026-10-27T10:00:00.000Z'), session: SessionId.parse('s1') });
+    new FileCloseProposals(layout).put(TaskId.parse('T-1'), { kind: 'change-completed', change: 'a', completedAt: Timestamp.parse('2026-10-27T10:00:00.000Z'), session: SessionId.parse('s1') });
     const dist = (p: string) => JSON.stringify(pathToFileURL(join(ROOT, 'dist', p)).href);
     const out = join(home, 'out');
     mkdirSync(out, { recursive: true });

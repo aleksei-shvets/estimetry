@@ -4,6 +4,14 @@ All notable changes to estimetry. Versions follow [semantic versioning](https://
 
 ## Unreleased
 
+## 0.4.0 — 2026-12-18
+
+- **A new session no longer binds to the only task in progress by itself.** At the start of the session the agent gets the task and the session id and asks you whether the session works on it; if it does, it runs `emt attach <task> --session <id>`, and the work of the session since the task started counts as before. Until then the session's time stays in the journal of the project. A session still binds by itself to a task started after it saw no task in progress (`/emt-start` in the middle of a session). Before, every session of a project with one task in progress counted for that task, whatever it worked on.
+- **A commit of a session without a task goes to no task**, also with one task in progress: the session active last decides. The only task in progress takes a commit only when no session is active (a commit from a terminal). Commits without a task are still found at closing from `git log`, so the code volume is not lost.
+- **Work outside the plan of a task.** When a session bound to a task ticks items of a change that is neither a group of its estimate nor named by its extra work (`emt extra --change`), or a new change appears, the agent asks you on the next prompt or session start: record it as extra work of the task, or start a task for it and attach the session there. It asks once per change; the session is never unbound, and the time spent stays in the task. The check compares the plans of two checkpoints of the session and reads nothing more.
+- **A proposal to close when the plan is done.** When a checkpoint shows every change of the estimate with all its checkboxes ticked, though not all are archived, the agent gets a proposal to close the task once, as it does when a change is archived. It comes again only after the plan has gone below 100% (a revision added parts) and is done again.
+- Stored files: session bindings may carry `sawNoTask`, the checkpoint state of a session `planWatch`, the progress cache `planDoneProposed`, and a pending proposal `kind` (`change-completed` or `plan-done`). Files of 0.3 read as before: a proposal without `kind` is a completed change. The new behaviour starts with the update of estimetry; `emt upgrade` is not needed.
+
 ## 0.3.2 — 2026-12-04
 
 - **A task with many changed files closes again.** The list of files in a record was cut at 1000 files but not by size, and a journal line holds 64 KiB: in a project with long paths a commit of more than about 550 files was not recorded (the `post-commit` hook gave up, see `errors.log`), and closing a task with a couple of thousand changed files failed every time. Lists are now cut by size too, the most changed files first, and the lines of the files cut away are kept as `unlisted`.

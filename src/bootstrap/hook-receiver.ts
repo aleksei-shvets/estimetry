@@ -13,6 +13,7 @@ import { Checkpoints } from '../application/hooks/checkpoints.js';
 import { CommitRecords, CommitTask } from '../application/hooks/commit-records.js';
 import { FlowProjectPlans } from '../application/hooks/flow-plans.js';
 import { PendingProposal } from '../application/hooks/pending-proposal.js';
+import { PlanDoneCheck } from '../application/hooks/plan-done-check.js';
 import { ProgressLog } from '../application/hooks/progress-log.js';
 import { PromptContext } from '../application/hooks/prompt-context.js';
 import { ReceiveHook } from '../application/hooks/receive-hook.js';
@@ -93,9 +94,10 @@ export function buildHookReceiver(layout: StorageLayout, errors: ErrorReporter, 
   const locator = new FsProjectLocator(layout);
   const recent = new RecentSessions(checkpointState, config);
   const checkpoints = new Checkpoints(checkpointState, journal, new CheckpointSnapshot(plans, new FsGitHead(), git), config, errors, meta);
+  const progress = new ProgressLog(new YamlProgressState(layout), journal);
   const completions = new ChangeCompletions(
     new ChangeArchives(plans, files),
-    new ProgressLog(new YamlProgressState(layout), journal),
+    progress,
     tasks,
     meta,
     errors,
@@ -106,7 +108,7 @@ export function buildHookReceiver(layout: StorageLayout, errors: ErrorReporter, 
   const sessions = new ReceiveSessionHook(
     locator,
     new SessionTask(bindings, tasks, new SessionWindow(journal, meta)),
-    new ActivityRecorder(journal, bindings, checkpoints, completions, meta),
+    new ActivityRecorder(journal, bindings, checkpoints, completions, meta, new PlanDoneCheck(progress, proposals, errors)),
     // Only the session start needs the fact, and only it loads the task repository and the calculator.
     new SessionStartContext(
       () => hookFacts(layout, journal, config, plans),

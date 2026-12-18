@@ -189,18 +189,20 @@ Sessions that ended before you installed this version are read when the task clo
 
 ### Which task a session serves
 
-- **One task in progress** — a session binds to it by itself.
-- **Several tasks in progress** — the agent gets the session id at the start of the session and asks you which task it is. It then runs `emt attach <task> --session <id>`. For the first task of the session, its work since the task started counts, as when the session binds by itself. The same command switches a running session to another task; the time before and after the switch goes to the right task.
-- **No task in progress** — the session's time is kept in a journal of the project and counts for no task. Start a task, even with `emt start --at "<when you began>"`, and the session's work since then moves into it.
+- **One task in progress** — a new session does not bind to it by itself. At the start of the session the agent gets the task and the session id and asks you whether the session works on it. If it does, the agent runs `emt attach <task> --session <id>`. Until then the session's time is kept in a journal of the project; once attached, its work since the task started counts.
+- **Several tasks in progress** — the agent gets the session id at the start of the session and asks you which task it is. It then runs `emt attach <task> --session <id>`. For the first task of the session, its work since the task started counts too. The same command switches a running session to another task; the time before and after the switch goes to the right task.
+- **No task in progress** — the session's time is kept in a journal of the project and counts for no task. Start a task, even with `emt start --at "<when you began>"`, and the session binds to it by itself: it saw the task started. The session's work since the start moves into it.
+- **Work outside the plan** — a session bound to a task may tick items of a change that is neither a group of the task's estimate nor named by its extra work (`emt extra --change`). Then the agent asks you on the next prompt. If the work is part of the task, it records it with `/emt-extra`. If it is separate work, it starts a task for it and attaches the session there with `emt attach <task> --session <id>`. It asks once per change, and nothing moves by itself: the time already spent stays in the task.
 
 ### Restarts and parallel sessions
 
 The hooks find the project by the directory the AI tool runs in, not by the session id. In Codex a session begins with its first prompt, not when Codex starts: Codex tells the hooks of a session only then.
 
-- **After a restart** (VS Code, a crash, a reboot) the new session has a new id and binds again by the rules above: with one task in progress, time goes on into it without anything to do. With several, answer the agent which task it is: once attached, the work the new session did since the task started counts too.
+- **After a restart** (VS Code, a crash, a reboot) the new session has a new id and binds again by the rules above: answer the agent whether it works on the task in progress, or which one of several it is. Once attached, the work the new session did since the task started counts too.
 - **A turn cut off by a crash** gets no end. Its tail is closed by the idle threshold and shows as uncertainty (`± …` in `emt status`). The time between the crash and the restart does not count.
 - **Two sessions on one task** both write into its journal. Overlapping agent time counts once, so the fact is shorter than the work of both agents together. Switch on parallel mode (`emt parallel on --agents 2`): calibration then uses the sequential equivalent, the sum of the agents' work.
 - **Two sessions on two tasks** each serve their own task after `emt attach`. A commit goes to the task of the session active last: the git hook does not know which session made it. When both commit at the same moment, one commit may land in the other task. This affects only the code volume of the card, not the time.
+- **A commit of a session without a task** (not attached yet, or let go by closing) goes to no task, even with one task in progress. A commit with no active session, from a terminal, goes to the only task in progress. A commit without a task is still found at closing, if it is yours and reachable from `HEAD`, so the code volume is not lost.
 
 ### Code in another working copy or repository
 
@@ -263,7 +265,7 @@ The first estimate stays in the journal and in the card: calibration compares th
 
 ## Closing a task
 
-A task closes only when you agree. When a change of the task moves into the archive, the agent gets a note on your next prompt and asks whether it was the last one and whether to close the task. It never closes the task by itself.
+A task closes only when you agree. When a change of the task moves into the archive, the agent gets a note on your next prompt and asks whether it was the last one and whether to close the task. The same happens once when every change of the estimate has all its checkboxes ticked, even before they are archived; it happens again only after the plan has gone below 100% (a revision added parts) and is done again. The agent never closes the task by itself.
 
 ```sh
 emt close            # shows the fact and the plan, then asks
@@ -272,7 +274,7 @@ emt close --at "2026-11-02 18:00"   # the work ended earlier
 emt close --abandoned               # the task was dropped; it is not used for calibration
 ```
 
-Closing records the code volume and the plan, ends parallel mode, and lets the sessions of the task go: a session that closed a task does not move to another task by itself until it starts again or you run `emt attach <task> --session <id>`.
+Closing records the code volume and the plan, ends parallel mode, and lets the sessions of the task go: a session that closed a task does not move to another task by itself. At its next start the agent asks you about the tasks in progress, or you run `emt attach <task> --session <id>`.
 
 Then hold the retro with the agent (`/emt-retro`): why the fact differs from the estimate and one lesson for next time.
 
@@ -442,7 +444,7 @@ Every command and flag, by stage, as `emt --help` lists them. `estimetry` and `e
 - **`emt start [task]`** — start work on a task; from now on its effort is recorded
   - `--at <time>` — backdate the start (ISO 8601 or "YYYY-MM-DD HH:MM"), for work begun earlier
 - **`emt attach <task>`** — connect a task to the current project (for tasks that span several repositories)
-  - `--session <id>` — also bind this session of the AI tool to the task (when several tasks are in progress)
+  - `--session <id>` — also bind this session of the AI tool to the task (the agent runs it once you name the task of the session)
 - **`emt manual <duration> <description>`** — record time the hooks did not see: your work outside agent sessions, or agent work with --agent
   - `--at <time>` — when the work ended (ISO 8601 or "YYYY-MM-DD HH:MM"); merges with measured time
   - `--agent` — agent time, e.g. work done before estimetry was installed

@@ -5,6 +5,7 @@ import type { CommitInfo, GitHead, GitSnapshots } from '../../src/application/po
 import type { LocatedProject, ProjectLocator } from '../../src/application/ports/project-locator.js';
 import type { ProjectPlanReading, ProjectPlans } from '../../src/application/ports/project-plans.js';
 import { carryOver, type SessionBinding, type SessionBindings } from '../../src/application/ports/session-bindings.js';
+import type { ProgressSeen, ProgressState } from '../../src/application/ports/progress-state.js';
 import type { TaskStatusReader, TaskSummary } from '../../src/application/ports/task-status-reader.js';
 import { SessionId } from '../../src/domain/measurement/session-id.js';
 import type { ChangeProgress, FileLines } from '../../src/domain/progress/progress-records.js';
@@ -15,7 +16,7 @@ import { TaskId } from '../../src/domain/task/task-id.js';
 import type { SessionImportRequest } from '../../src/application/task/import-session-logs.js';
 import { groupsOf } from '../../src/domain/estimate/plan-changes.js';
 import type { TaskSnapshot } from '../../src/domain/task/task.js';
-import { snapshotChanges } from '../../src/domain/task/task-snapshot.js';
+import { snapshotChanges, snapshotExtraChanges } from '../../src/domain/task/task-snapshot.js';
 
 /** Payload of the fake tool: the events to write, already normalized. */
 export interface FakePayload {
@@ -101,6 +102,19 @@ export class InMemoryCheckpointState implements CheckpointState {
   }
 }
 
+/** The cache of progress of tasks, in memory. */
+export class InMemoryProgressState implements ProgressState {
+  readonly saved = new Map<string, ProgressSeen>();
+
+  read(task: TaskId): ProgressSeen | undefined {
+    return this.saved.get(task.toString());
+  }
+
+  write(task: TaskId, seen: ProgressSeen): void {
+    this.saved.set(task.toString(), seen);
+  }
+}
+
 /** Projects by root; a directory belongs to the project with the longest root that contains it. */
 export class FakeProjectLocator implements ProjectLocator {
   constructor(readonly projects: Record<string, string> = { '/work/api': 'api' }) {}
@@ -134,9 +148,11 @@ function toSummary(s: TaskSnapshot): TaskSummary {
   const excluding = (s.revisions ?? []).some((revision) => revision.spent === 'exclude');
   const groups = groupsOf(s.estimate?.parts);
   const changes = snapshotChanges(s);
+  const extraChanges = snapshotExtraChanges(s);
   return {
     ...(groups.length === 0 ? {} : { groups }),
     ...(changes.length === 0 ? {} : { changes }),
+    ...(extraChanges.length === 0 ? {} : { extraChanges }),
     id: TaskId.parse(s.id),
     title: s.title,
     status: s.status,
@@ -218,6 +234,7 @@ export interface PlainBinding {
   readonly since?: string;
   readonly checkedAt?: string;
   readonly everBound?: boolean;
+  readonly sawNoTask?: boolean;
   readonly closedTask?: string;
   readonly tasks?: readonly string[];
   readonly transcript?: string;
@@ -232,6 +249,7 @@ export function bindingOf(p: PlainBinding): SessionBinding {
     ...(p.since === undefined ? {} : { since: Timestamp.parse(p.since) }),
     ...(p.checkedAt === undefined ? {} : { checkedAt: Timestamp.parse(p.checkedAt) }),
     ...(p.everBound === undefined ? {} : { everBound: p.everBound }),
+    ...(p.sawNoTask === undefined ? {} : { sawNoTask: p.sawNoTask }),
     ...(p.closedTask === undefined ? {} : { closedTask: TaskId.parse(p.closedTask) }),
     ...(p.tasks === undefined ? {} : { tasks: p.tasks.map((task) => TaskId.parse(task)) }),
     ...(p.transcript === undefined ? {} : { transcript: p.transcript }),
@@ -247,6 +265,7 @@ export function plainOf(b: SessionBinding): PlainBinding {
     ...(b.since === undefined ? {} : { since: b.since.toISOString() }),
     ...(b.checkedAt === undefined ? {} : { checkedAt: b.checkedAt.toISOString() }),
     ...(b.everBound === undefined ? {} : { everBound: b.everBound }),
+    ...(b.sawNoTask === undefined ? {} : { sawNoTask: b.sawNoTask }),
     ...(b.closedTask === undefined ? {} : { closedTask: b.closedTask.toString() }),
     ...(b.tasks === undefined ? {} : { tasks: b.tasks.map((task) => task.toString()) }),
     ...(b.transcript === undefined ? {} : { transcript: b.transcript }),

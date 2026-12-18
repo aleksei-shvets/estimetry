@@ -1,8 +1,11 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { cliSandbox, type CliSandbox } from '../support/cli.js';
+import { StorageLayout } from '../../src/infrastructure/fs/storage-layout.js';
+import { YamlCheckpointState } from '../../src/infrastructure/persistence/yaml-session-store.js';
+import { SessionId } from '../../src/domain/measurement/session-id.js';
 
 let cli: CliSandbox;
 let repo: string;
@@ -51,7 +54,8 @@ beforeEach(async () => {
 });
 
 describe('hooks write the journal of the session’s task', () => {
-  it('a turn with a tool lands in the only task in progress, with context at the start and no prompt text', async () => {
+  it('a turn with a tool lands in the task started while the session watched, with context at the start and no prompt text', async () => {
+    expect(hook('UserPromptSubmit', { prompt: 'hello' })).toBeUndefined();
     await emt('task', 'new', 'Payments');
     await emt('start');
     expect(hook('SessionStart', { source: 'startup' })).toMatch(/^estimetry: before you name an effort or a deadline for a task, run \/emt-estimate\.\nestimetry: task T-1 "Payments"/);
@@ -95,6 +99,20 @@ describe('hooks write the journal of the session’s task', () => {
     // …and the next prompt binds the session and copies everything since the start.
     hook('UserPromptSubmit', { prompt: 'next' }, 's1');
     expect(activity('T-1').map((e) => e.type)).toEqual(['session.bound', 'turn.started', 'tool.used', 'turn.ended', 'turn.started']);
+  });
+
+  it('a new session asks about the only task in progress, and attach --session counts it from its start', async () => {
+    await emt('task', 'new', 'Payments');
+    await emt('start');
+    const context = hook('SessionStart', { source: 'startup' });
+    expect(context?.split('\n')[1]).toBe(
+      'estimetry: task T-1 "Payments" is in progress in this project, but this session is not counted for it. ' +
+        'Ask the user whether this session works on it; if it does, run: emt attach T-1 --session s1',
+    );
+    hook('UserPromptSubmit', { prompt: 'go' });
+    expect(activity('T-1')).toEqual([]);
+    expect((await emt('attach', 'T-1', '--session', 's1')).code).toBe(0);
+    expect(activity('T-1').map((e) => e.type)).toEqual(['session.bound', 'session.started', 'turn.started']);
   });
 
   it('a commit is recorded in the task by the background git hook', async () => {
@@ -167,6 +185,7 @@ function codexHook(event: string, payload: Record<string, unknown> = {}, env: Re
 
 describe('Codex hooks write the journal of the session’s task', () => {
   it('a turn with a tool, context in the format of Codex with its skills, nothing printed on Stop', async () => {
+    codexHook('UserPromptSubmit', { turn_id: 't0', prompt: 'hello' });
     await emt('task', 'new', 'Payments');
     await emt('start');
     const start = JSON.parse(codexHook('SessionStart', { source: 'startup' })) as { hookSpecificOutput: { hookEventName: string; additionalContext: string } };
@@ -186,15 +205,72 @@ describe('Codex hooks write the journal of the session’s task', () => {
   it('a session of Claude Code and one of Codex count in the same task', async () => {
     await emt('task', 'new', 'Payments');
     await emt('start');
+    await emt('attach', 'T-1', '--session', 's1');
+    await emt('attach', 'T-1', '--session', 'cx-1');
     hook('UserPromptSubmit', { prompt: 'go' });
     codexHook('UserPromptSubmit', { turn_id: 't1', prompt: 'go' });
     const sessions = new Set(activity('T-1').filter((e) => e.type === 'turn.started').map((e) => `${String(e.data['source'])} ${String(e.data['session'])}`));
     expect(sessions).toEqual(new Set(['claude-code s1', 'codex cx-1']));
   });
 
+  it('Claude Code and Codex on one store: the same question about the only task, about work outside its plan, and a done plan', async () => {
+    const changes = join(repo, 'openspec', 'changes');
+    const tick = (change: string, text: string) => {
+      mkdirSync(join(changes, change), { recursive: true });
+      writeFileSync(join(changes, change, 'tasks.md'), text);
+    };
+    mkdirSync(join(changes, 'archive'), { recursive: true });
+    tick('own', '- [x] a\n- [ ] b\n');
+    tick('fixes', '- [ ] c\n- [ ] d\n');
+    expect((await emt('init', '--no-interactive', '--flow', 'openspec')).code).toBe(0);
+    await emt('task', 'new', 'Payments');
+    writeFileSync(
+      join(repo, 'plan.yaml'),
+      'schemaVersion: 1\ntype: feature\nparts:\n  - { id: own, name: own, group: own, hours: { optimistic: 1, likely: 2, pessimistic: 3 } }\n',
+    );
+    expect((await emt('estimate', 'save', 'plan.yaml')).code).toBe(0);
+    await emt('start');
+    const codexContext = (event: string, payload: Record<string, unknown>) =>
+      (JSON.parse(codexHook(event, payload) || '{"hookSpecificOutput":{"additionalContext":""}}') as { hookSpecificOutput: { additionalContext: string } })
+        .hookSpecificOutput.additionalContext;
+    const same = (claude: string | undefined, codex: string) =>
+      expect(codex.replaceAll('$emt-', '/emt-').replaceAll('cx-1', 's1')).toBe(claude);
+
+    // The only task in progress: both are asked, neither is bound.
+    const claudeStart = hook('SessionStart', { source: 'startup' });
+    same(claudeStart, codexContext('SessionStart', { source: 'startup' }));
+    expect(claudeStart).toContain('emt attach T-1 --session s1');
+    await emt('attach', 'T-1', '--session', 's1');
+    await emt('attach', 'T-1', '--session', 'cx-1');
+
+    // The first checkpoint of each remembers the plan; then items of another change get ticked.
+    const state = new YamlCheckpointState(new StorageLayout(cli.home));
+    const due = () =>
+      ['s1', 'cx-1'].map((id) => SessionId.parse(id)).forEach((id) => state.write(id, { ...state.read(id), lastAt: '2026-01-01T00:00:00.000Z' }));
+    hook('PostToolUse', { tool_name: 'Read', tool_use_id: 'r1', duration_ms: 3 });
+    codexHook('PostToolUse', { turn_id: 't1', tool_name: 'Bash', tool_use_id: 'c1' });
+    hook('UserPromptSubmit', { prompt: 'go' });
+    codexContext('UserPromptSubmit', { turn_id: 't2', prompt: 'go' });
+    tick('fixes', '- [x] c\n- [ ] d\n');
+    due();
+    hook('PostToolUse', { tool_name: 'Read', tool_use_id: 'r2', duration_ms: 3 });
+    codexHook('PostToolUse', { turn_id: 't2', tool_name: 'Bash', tool_use_id: 'c2' });
+    const question = hook('UserPromptSubmit', { prompt: 'go' });
+    expect(question).toContain('estimetry: this session is moving change fixes, which is not in the plan of task T-1.');
+    same(question, codexContext('UserPromptSubmit', { turn_id: 't3', prompt: 'go' }));
+    expect(hook('UserPromptSubmit', { prompt: 'go' })).toBeUndefined();
+
+    // The plan of the task is ticked in full without an archive: one of the sessions is offered to close it.
+    tick('own', '- [x] a\n- [x] b\n');
+    due();
+    hook('PostToolUse', { tool_name: 'Read', tool_use_id: 'r3', duration_ms: 3 });
+    expect(hook('UserPromptSubmit', { prompt: 'go' })).toContain('estimetry: the plan of task T-1 is 100% done');
+  });
+
   it('takes the project from the cwd of the payload, not from the CLAUDE_PROJECT_DIR of a Claude Code terminal', async () => {
     await emt('task', 'new', 'Payments');
     await emt('start');
+    await emt('attach', 'T-1', '--session', 'cx-1');
     codexHook('UserPromptSubmit', { turn_id: 't1' }, { CLAUDE_PROJECT_DIR: cli.repo('other') });
     expect(activity('T-1').map((e) => e.type)).toContain('turn.started');
   });

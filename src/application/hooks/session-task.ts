@@ -14,14 +14,17 @@ export const RECHECK_MS = 60_000;
 export interface SessionTaskResult {
   readonly project: LocatedProject;
   readonly task?: TaskSummary;
-  /** Tasks in progress when the session has none: the agent is asked to choose among several. */
+  /** Tasks in progress when the session has none: the agent is asked whether the session serves one of them. */
   readonly candidates: readonly TaskSummary[];
 }
 
 /**
- * Which task a session serves (session-binding spec). A binding changes only
- * under the lock of its file; binding writes the start of the window into the
- * task's journal and copies the session's events made without a task since the task started.
+ * Which task a session serves (session-binding spec). A session binds by
+ * itself only to a task started after it saw the project without tasks in
+ * progress; otherwise the agent asks the user and runs `emt attach --session`.
+ * A binding changes only under the lock of its file; binding writes the start
+ * of the window into the task's journal and copies the session's events made
+ * without a task since the task started.
  */
 export class SessionTask {
   constructor(
@@ -58,7 +61,7 @@ export class SessionTask {
       }
       candidates = this.tasks.inProgress(project.id);
       const [only, ...others] = candidates;
-      if (only && others.length === 0) {
+      if (only && others.length === 0 && latest?.sawNoTask === true) {
         // The first window starts with the task, so work done before a backdated start counts too.
         const since = latest?.everBound || only.startedAt === undefined ? now : only.startedAt;
         const binding: SessionBinding = {
@@ -78,6 +81,7 @@ export class SessionTask {
         root: project.root,
         checkedAt: now,
         ...(latest?.everBound ? { everBound: true } : {}),
+        ...(candidates.length === 0 ? { sawNoTask: true } : {}),
       };
     });
 
@@ -87,7 +91,7 @@ export class SessionTask {
       return { project, task: bindsNow.task, candidates: [] };
     }
     const task = result?.task === undefined ? undefined : this.inProgress(result.task);
-    return task ? { project, task, candidates: [] } : { project, candidates: candidates.length > 1 ? candidates : [] };
+    return task ? { project, task, candidates: [] } : { project, candidates };
   }
 
   private inProgress(task: TaskId): TaskSummary | undefined {

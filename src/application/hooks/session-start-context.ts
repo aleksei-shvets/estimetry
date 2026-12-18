@@ -1,8 +1,8 @@
 import type { SessionId } from '../../domain/measurement/session-id.js';
 import type { Timestamp } from '../../domain/shared/timestamp.js';
 import type { Checkpoints } from './checkpoints.js';
-import { cut, MAX_CONTEXT_LENGTH } from './context-limit.js';
-import { ESTIMATE_REMINDER, EXTRA_REMINDER, sessionStartContext, type TaskFact } from './hook-context.js';
+import { cut, lengthOf, MAX_CONTEXT_LENGTH } from './context-limit.js';
+import { ESTIMATE_REMINDER, EXTRA_REMINDER, outsidePlanText, sessionStartContext, type TaskFact } from './hook-context.js';
 import type { PendingProposal } from './pending-proposal.js';
 import type { UpgradeNotice } from './upgrade-notice.js';
 import type { SessionTaskResult } from './session-task.js';
@@ -16,12 +16,13 @@ export interface TaskFacts {
 
 /**
  * The context a session start gives the agent: the reminder of estimate mode,
- * an outdated install, a proposal to close, the status line.
+ * an outdated install, a proposal to close, the question about changes outside
+ * the plan of the task, the status line.
  */
 export class SessionStartContext {
   constructor(
     private readonly facts: () => Promise<TaskFacts>,
-    private readonly checkpoints: Pick<Checkpoints, 'takeReminder'>,
+    private readonly checkpoints: Pick<Checkpoints, 'takeReminder' | 'takeOutsideQuestion'>,
     private readonly proposal: Pick<PendingProposal, 'take'>,
     private readonly upgrade: Pick<UpgradeNotice, 'text'>,
   ) {}
@@ -32,8 +33,16 @@ export class SessionStartContext {
     const reminder = this.checkpoints.takeReminder(session);
     const proposal = task === undefined ? undefined : await this.proposal.take(task.id, session, resolved.project.root, now);
     const upgrade = this.upgrade.text(resolved.project.root);
-    // The reminder of estimate mode, the upgrade and a proposal go first; the status line gets what is left of the limit.
-    const first = [ESTIMATE_REMINDER, ...(upgrade === undefined ? [] : [upgrade]), ...(proposal === undefined ? [] : [proposal])];
+    const outside = task === undefined ? [] : this.checkpoints.takeOutsideQuestion(session, task.id);
+    // The reminder of estimate mode, the upgrade, a proposal and the question go first; the status line gets what is left of the limit.
+    const leading = [ESTIMATE_REMINDER, ...(upgrade === undefined ? [] : [upgrade]), ...(proposal === undefined ? [] : [proposal])];
+    // The question takes at most half of what is left, so the status line keeps room.
+    const half = Math.floor((MAX_CONTEXT_LENGTH - lengthOf(leading)) / 2);
+    const question =
+      task === undefined || outside.length === 0
+        ? undefined
+        : outsidePlanText({ task: task.id.toString(), changes: outside, session, budget: half });
+    const first = [...leading, ...(question === undefined ? [] : [question])];
     const before = first.join('\n').length + 1;
     const status = sessionStartContext({
       budget: MAX_CONTEXT_LENGTH - before,

@@ -17,6 +17,12 @@ export interface SessionBinding {
   /** The session has served some task before; a later automatic binding starts at the binding, not at the task start. */
   readonly everBound?: boolean;
   /**
+   * The last look found no task in progress in the project. Only then a task
+   * started later binds the session by itself: it was started while the session
+   * watched. A look that finds tasks without binding drops it; absent in older bindings.
+   */
+  readonly sawNoTask?: boolean;
+  /**
    * The task whose closing unbound the session. Until its next session start
    * or an explicit attach, it is not bound automatically: the rest of the turn
    * belongs to the closed task, not to another one.
@@ -61,6 +67,11 @@ export function servedTasks(binding: SessionBinding | undefined): TaskId[] {
   ]);
 }
 
+/**
+ * `sessions/<session>.yaml`. A session gets a task only by `emt attach --session`
+ * or, by itself, a task started after it saw the project without one (`sawNoTask`);
+ * it is never bound silently to the only task in progress.
+ */
 export interface SessionBindings {
   get(session: SessionId): SessionBinding | undefined;
   /** Reads, decides and writes in one locked step; returning undefined leaves the binding as it was. The result keeps `carryOver`. */

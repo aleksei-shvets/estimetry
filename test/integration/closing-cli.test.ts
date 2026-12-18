@@ -60,6 +60,8 @@ beforeEach(async () => {
   writeFileSync(join(repo, 'plan.yaml'), PLAN);
   expect((await emt('estimate', 'save', 'plan.yaml')).code).toBe(0);
   expect((await emt('start', '--at', new Date(Date.now() - 120_000).toISOString())).code).toBe(0);
+  // The session is attached: a session never binds by itself to a task it did not see started.
+  expect((await emt('attach', 'T-1', '--session', 's1')).code).toBe(0);
 });
 
 describe('closing a task', () => {

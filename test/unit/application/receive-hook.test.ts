@@ -67,6 +67,11 @@ const hgHooks: CommitHookAdapter = { kind: 'commit', id: 'hg', aliases: [], hook
 let bind: BindSession;
 let n = 0;
 
+/** The session is attached to the task, as `emt attach <task> --session <id>` does after the user answered. */
+function attached(task = 'T-1', session = 's1'): void {
+  bind.bind(SessionId.parse(session), TaskId.parse(task), { id: ProjectId.parse('api'), root: API }, clock.now());
+}
+
 function startedTask(id: string, title: string, startedAt = day('09:00')): void {
   const meta = () => ({ id: `m-${++n}`, at: Timestamp.parse(day('09:59')), author: Author.of('dev@example.com') });
   const task = Task.create({ id: TaskId.parse(id), title, type: TaskType.of('feature', DEFAULT_TASK_TYPES), project: ProjectId.parse('api') }, meta());
@@ -131,7 +136,14 @@ beforeEach(() => {
   const sessions = new ReceiveSessionHook(
     new FakeProjectLocator(),
     new SessionTask(bindings, status, new SessionWindow(journal, new EventMetaSource(clock, ids, authors))),
-    new ActivityRecorder(journal, bindings, checkpoints, { check: (task) => void checked.push(task.id.toString()) }, new EventMetaSource(clock, ids, authors)),
+    new ActivityRecorder(
+      journal,
+      bindings,
+      checkpoints,
+      { check: (task) => void checked.push(task.id.toString()) },
+      new EventMetaSource(clock, ids, authors),
+      { check: () => undefined },
+    ),
     new SessionStartContext(async () => ({ fact: () => ({ minutes: 210, likelyHours: 58.5, planDone: 51 }) }), checkpoints, proposal, upgrade),
     new PromptContext(checkpoints, proposal),
     new SessionEndImport(bindings, status, async () => ({
@@ -148,23 +160,60 @@ beforeEach(() => {
 
 describe('which task a session serves', () => {
   it('checks the archive for completions on every call of a bound session, sync or async', async () => {
-    await call('ToolDone', 'tool-done', [tool('t0')], { session: 's0' });
+    await call('ToolDone', 'tool-done', [tool('t0')]);
     expect(checked).toEqual([]);
     startedTask('T-1', 'estimetry v1');
+    clock.set(day('10:02'));
     await call('ToolDone', 'tool-done', [tool('t1')]);
     await call('Prompt', 'prompt', []);
     expect(checked).toEqual(['T-1', 'T-1']);
   });
 
-  it('binds to the only task in progress, opening the window at the start of the task', async () => {
+  it('does not bind a new session to the only task in progress: its events wait without a task, the agent is asked', async () => {
+    startedTask('T-13', 'regulations-out-of-catalog');
+    const out = await call('Start', 'session-start', [{ type: 'session.started', data: {} }]);
+    await call('ToolDone', 'tool-done', [tool('t1')]);
+    expect(bindings.plain('s1')?.task).toBeUndefined();
+    expect(types('T-13')).toEqual([]);
+    expect(journal.readUnassigned(ProjectId.parse('api')).map((e) => e.type)).toEqual(['session.started', 'tool.used']);
+    expect((JSON.parse(out ?? '{}').text as string).split('\n')[1]).toBe(
+      'estimetry: task T-13 "regulations-out-of-catalog" is in progress in this project, but this session is not counted for it. ' +
+        'Ask the user whether this session works on it; if it does, run: emt attach T-13 --session s1',
+    );
+    // The answer of the user: the events since the start of the task come over.
+    clock.set(day('10:05'));
+    attached('T-13');
+    expect(types('T-13')).toEqual(['session.bound', 'session.started', 'tool.used']);
+  });
+
+  it('binds to a task started after the session saw the project without tasks, opening the window at the start of the task', async () => {
+    await call('Prompt', 'prompt');
+    expect(bindings.plain('s1')).toMatchObject({ sawNoTask: true });
     startedTask('T-1', 'estimetry v1');
+    clock.set(day('10:01'));
     await call('ToolDone', 'tool-done', [tool('t1')]);
     const events = journal.readActivity(TaskId.parse('T-1'));
     expect(events.map((e) => [e.type, e.ts])).toEqual([
       ['session.bound', day('09:00')],
-      ['tool.used', day('10:00')],
+      ['tool.used', day('10:01')],
     ]);
     expect(events[1]?.data).toMatchObject({ source: 'fake-tool', session: 's1', toolUseId: 't1' });
+    expect(bindings.plain('s1')).not.toHaveProperty('sawNoTask');
+  });
+
+  it('a session that saw tasks in progress loses the mark, so a task started later is not bound silently', async () => {
+    await call('Prompt', 'prompt');
+    startedTask('T-1', 'Payments');
+    startedTask('T-2', 'Webhooks');
+    await call('Prompt', 'prompt');
+    expect(bindings.plain('s1')).not.toHaveProperty('sawNoTask');
+    const webhooks = tasks.listAll().find((t) => t.id.toString() === 'T-2');
+    webhooks?.close({ at: Timestamp.parse(day('10:30')), outcome: 'completed' }, { id: 'm-close', at: Timestamp.parse(day('10:30')), author: Author.of('dev@example.com') });
+    if (webhooks) {
+      tasks.save(webhooks);
+    }
+    await call('Prompt', 'prompt');
+    expect(bindings.plain('s1')?.task).toBeUndefined();
   });
 
   it('writes events of a session without a task to the project, and copies them when a backdated task starts', async () => {
@@ -234,6 +283,7 @@ describe('which task a session serves', () => {
 
   it('a switch with attach closes the window in the old task and opens one in the new task', async () => {
     startedTask('T-1', 'Payments');
+    attached();
     await call('ToolDone', 'tool-done', [tool('t1')]);
     startedTask('T-2', 'Webhooks');
     clock.set(day('10:20'));
@@ -246,6 +296,7 @@ describe('which task a session serves', () => {
 
   it('attach refuses a task that is not in progress and leaves the binding', async () => {
     startedTask('T-1', 'Payments');
+    attached();
     await call('ToolDone', 'tool-done');
     expect(() => bind.bind(SessionId.parse('s1'), TaskId.parse('T-9'), { id: ProjectId.parse('api'), root: API }, clock.now())).toThrow(/T-9 is not in progress/);
     expect(bindings.plain('s1')?.task).toBe('T-1');
@@ -253,6 +304,7 @@ describe('which task a session serves', () => {
 
   it('a bound session keeps writing to its task after the agent changed directory', async () => {
     startedTask('T-1', 'Payments');
+    attached();
     await call('ToolDone', 'tool-done');
     await call('ToolDone', 'tool-done', [tool('t2')], { cwd: '/tmp/scratch' });
     expect(types('T-1').filter((t) => t === 'tool.used')).toHaveLength(1);
@@ -262,20 +314,23 @@ describe('which task a session serves', () => {
     startedTask('T-1', 'Payments');
     bindings.update(SessionId.parse('s1'), () => ({ session: SessionId.parse('s1'), project: ProjectId.parse('api'), root: API, task: TaskId.parse('T-9'), since: Timestamp.parse(day('08:00')), everBound: true }));
     await call('ToolDone', 'tool-done', [tool('t1')]);
-    expect(bindings.plain('s1')?.task).toBe('T-1');
+    // One task in progress, never seen started: the session is not bound to it silently.
+    expect(bindings.plain('s1')?.task).toBeUndefined();
+    expect(types('T-1')).toEqual([]);
+    attached();
     // The session served a task before, so the new window starts now, not at the start of T-1.
     expect(journal.readActivity(TaskId.parse('T-1'))[0]).toMatchObject({ type: 'session.bound', ts: day('10:00') });
   });
 
   it('takes the project from the variable its adapter names, and from no other tool', async () => {
-    startedTask('T-1', 'Payments');
+    const sessions = () => journal.readUnassigned(ProjectId.parse('api')).map((e) => e.data.session);
     await call('ToolDone', 'tool-done', [tool('t1')], { cwd: '/elsewhere', environment: { FAKE_PROJECT_DIR: API } });
-    expect(types('T-1')).toContain('tool.used');
+    expect(sessions()).toEqual(['s1']);
     await call('ToolDone', 'tool-done', [tool('t2')], { session: 's2', cwd: '/elsewhere', environment: { CLAUDE_PROJECT_DIR: API } });
-    expect(journal.readActivity(TaskId.parse('T-1')).filter((e) => e.data.session === 's2')).toEqual([]);
+    expect(sessions()).toEqual(['s1']);
     // An empty variable is no directory: the payload decides.
     await call('ToolDone', 'tool-done', [tool('t3')], { session: 's3', environment: { FAKE_PROJECT_DIR: '' } });
-    expect(journal.readActivity(TaskId.parse('T-1')).some((e) => e.data.session === 's3')).toBe(true);
+    expect(sessions()).toEqual(['s1', 's3']);
   });
 
   it('stays silent outside registered projects', async () => {
@@ -289,6 +344,7 @@ describe('which task a session serves', () => {
 describe('checkpoints and context', () => {
   it('writes a checkpoint when the interval has passed, and reminds on the next prompt once', async () => {
     startedTask('T-1', 'Payments');
+    attached();
     await call('ToolDone', 'tool-done');
     clock.set(day('10:10'));
     await call('ToolDone', 'tool-done');
@@ -305,6 +361,7 @@ describe('checkpoints and context', () => {
 
   it('writes no checkpoint on synchronous calls and runs no git there', async () => {
     startedTask('T-1', 'Payments');
+    attached();
     await call('Prompt', 'prompt');
     await call('Start', 'session-start');
     expect(journal.readRecords(TaskId.parse('T-1'))).toEqual([]);
@@ -313,6 +370,7 @@ describe('checkpoints and context', () => {
 
   it('a snapshot part that fails stays empty, the checkpoint is still written', async () => {
     startedTask('T-1', 'Payments');
+    attached();
     git.headSha = undefined;
     await call('ToolDone', 'tool-done');
     const [record] = journal.readRecords(TaskId.parse('T-1'));
@@ -322,6 +380,7 @@ describe('checkpoints and context', () => {
 
   it('reports a broken interval once per session and uses the default', async () => {
     startedTask('T-1', 'Payments');
+    attached();
     settings.checkpoint = { minutes: 20, problem: 'measurement.checkpointMinutes must be a whole number from 10 to 30' };
     await call('ToolDone', 'tool-done');
     clock.set(day('10:30'));
@@ -344,6 +403,7 @@ describe('checkpoints and context', () => {
 
   it('starts a session with the task and its fact', async () => {
     startedTask('T-1', 'estimetry v1');
+    attached();
     const out = await call('Start', 'session-start', [{ type: 'session.started', data: {} }]);
     expect(JSON.parse(out ?? '{}').text).toBe(
       'estimetry: before you name an effort or a deadline for a task, run /emt-estimate.\n' +
@@ -353,6 +413,8 @@ describe('checkpoints and context', () => {
 
   it('names the skills as the tool calls them, and the text is the same for every tool otherwise', async () => {
     startedTask('T-1', 'estimetry v1');
+    attached('T-1', 's1');
+    attached('T-1', 's2');
     const start = async (source: string, session: string) =>
       JSON.parse(
         (await receive.execute({ source, event: 'Start', payload: JSON.stringify({ session, kind: 'session-start' }), cwd: API })) ?? '{}',
@@ -433,13 +495,26 @@ describe('commits', () => {
     expect(git.commitsAsked).toEqual(['c0ffee1', undefined]);
   });
 
-  it('goes to the only task in progress', async () => {
+  it('goes to the only task in progress when no session is active', async () => {
     startedTask('T-1', 'Payments');
     await commit();
     expect(journal.readRecords(TaskId.parse('T-1'))[0]).toMatchObject({
       type: 'commit.recorded',
       data: { sha: 'c0ffee', parents: ['abc123'], patchId: 'p1d', fileCount: 1, truncated: false },
     });
+  });
+
+  it('a commit of a session not attached to the only task in progress goes to no task', async () => {
+    startedTask('T-1', 'Payments');
+    await call('ToolDone', 'tool-done', [], { session: 's2' });
+    clock.set(day('10:01'));
+    await commit();
+    expect(journal.readRecords(TaskId.parse('T-1'))).toEqual([]);
+    expect(journal.unassigned.get('api')?.map((e) => e.type)).toContain('commit.recorded');
+    // Past the idle threshold no session decides: the only task takes it.
+    clock.set(day('11:00'));
+    await commit();
+    expect(journal.readRecords(TaskId.parse('T-1')).map((r) => r.type)).toEqual(['commit.recorded']);
   });
 
   it('with two tasks goes to the task of the session active last, else to the project', async () => {
@@ -474,13 +549,16 @@ describe('after closing and proposals', () => {
     expect(journal.readRecords(TaskId.parse('T-3'))).toEqual([]);
     expect(journal.unassigned.get('api')?.map((e) => e.type)).toContain('commit.recorded');
 
-    await call('Start', 'session-start', [], { session: 's1' });
-    expect(bindings.plain('s1')?.task).toBe('T-3');
+    // Its next start does not bind it to the other task either: the agent is asked.
+    const out = await call('Start', 'session-start', [], { session: 's1' });
+    expect(bindings.plain('s1')?.task).toBeUndefined();
+    expect(out).toContain('task T-3 \\"Other\\" is in progress in this project, but this session is not counted for it');
   });
 
   it('delivers a pending proposal once, before the reminder, to the session that noticed the completion', async () => {
     startedTask('T-1', 'estimetry v1');
-    proposals.put(TaskId.parse('T-1'), { change: 'plan-progress', completedAt: Timestamp.parse(day('09:40')), session: SessionId.parse('s1') });
+    attached();
+    proposals.put(TaskId.parse('T-1'), { kind: 'change-completed', change: 'plan-progress', completedAt: Timestamp.parse(day('09:40')), session: SessionId.parse('s1') });
     const first = await call('Prompt', 'prompt', [], { session: 's1' });
     expect(first).toContain('change plan-progress of task T-1 was completed at 2026-10-27 09:40 UTC; the plan is 51% done, unfinished: release.');
     expect(first).toContain('(/emt-close)');
@@ -490,10 +568,11 @@ describe('after closing and proposals', () => {
 
   it('with a reminder pending too, both come on the same prompt, the proposal first', async () => {
     startedTask('T-1', 'Payments');
+    attached();
     await call('ToolDone', 'tool-done');
     clock.set(day('10:21'));
     await call('Stop', 'turn-end'); // a checkpoint, so the reminder waits for the next prompt
-    proposals.put(TaskId.parse('T-1'), { change: 'a', completedAt: Timestamp.parse(day('10:20')), session: SessionId.parse('s1') });
+    proposals.put(TaskId.parse('T-1'), { kind: 'change-completed', change: 'a', completedAt: Timestamp.parse(day('10:20')), session: SessionId.parse('s1') });
     const text = JSON.parse((await call('Prompt', 'prompt')) ?? '{}').text as string;
     expect(text.indexOf('change a of task T-1')).toBeLessThan(text.indexOf('/emt-extra'));
     expect(text.indexOf('change a of task T-1')).toBeGreaterThanOrEqual(0);
@@ -502,8 +581,10 @@ describe('after closing and proposals', () => {
 
   it('another session gets the proposal only after the first one has been idle past the threshold', async () => {
     startedTask('T-1', 'estimetry v1');
+    attached('T-1', 's1');
+    attached('T-1', 's2');
     await call('ToolDone', 'tool-done', [tool('t1')], { session: 's1' });
-    proposals.put(TaskId.parse('T-1'), { change: 'a', completedAt: Timestamp.parse(day('09:40')), session: SessionId.parse('s1') });
+    proposals.put(TaskId.parse('T-1'), { kind: 'change-completed', change: 'a', completedAt: Timestamp.parse(day('09:40')), session: SessionId.parse('s1') });
     expect(await call('Prompt', 'prompt', [], { session: 's2' })).toBeUndefined();
     clock.set(day('11:00'));
     expect(await call('Prompt', 'prompt', [], { session: 's2' })).toContain('change a of task T-1');
@@ -514,6 +595,7 @@ describe('after closing and proposals', () => {
 describe('the log of a session', () => {
   it('keeps the path of the log, and imports it into the tasks in progress of the session at its end, within the budget of the tool', async () => {
     startedTask('T-1', 'estimetry v1');
+    attached();
     await call('Start', 'session-start', [{ type: 'session.started', data: {} }], { transcript: '/logs/s1.jsonl' });
     expect(bindings.plain('s1')).toMatchObject({ task: 'T-1', tasks: ['T-1'], transcript: '/logs/s1.jsonl' });
     await call('ToolDone', 'tool-done', [tool('t1')]);
@@ -526,6 +608,7 @@ describe('the log of a session', () => {
 
   it('imports nothing into a task closed before its session ended', async () => {
     startedTask('T-1', 'estimetry v1');
+    attached();
     await call('Start', 'session-start', [{ type: 'session.started', data: {} }], { transcript: '/logs/s1.jsonl' });
     const task = tasks.listAll().find((t) => t.id.toString() === 'T-1');
     task?.close({ at: Timestamp.parse(day('10:30')), outcome: 'completed' }, { id: 'm-close', at: Timestamp.parse(day('10:30')), author: Author.of('dev@example.com') });

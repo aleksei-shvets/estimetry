@@ -1,7 +1,7 @@
 import type { SessionId } from '../../domain/measurement/session-id.js';
 import type { Timestamp } from '../../domain/shared/timestamp.js';
 import type { CloseProposals } from '../ports/close-proposals.js';
-import { closeProposalText } from './hook-context.js';
+import { closeProposalText, planDoneText } from './hook-context.js';
 import type { RecentSessions } from './recent-sessions.js';
 import type { TaskId } from '../../domain/task/task-id.js';
 
@@ -11,9 +11,9 @@ export interface PlanOfTask {
 }
 
 /**
- * The pending proposal to close a task, taken exactly once. The session that
- * noticed the completion gets it first; another one only when that session has
- * been idle longer than the threshold.
+ * The pending proposal to close a task, taken exactly once, with the text of
+ * its kind. The session that noticed the completion or the done plan gets it
+ * first; another one only when that session has been idle longer than the threshold.
  */
 export class PendingProposal {
   constructor(
@@ -34,6 +34,9 @@ export class PendingProposal {
     const taken = this.proposals.take(task);
     if (taken === undefined) {
       return undefined;
+    }
+    if (taken.kind === 'plan-done') {
+      return planDoneText(task.toString());
     }
     let plan: { readonly done?: number; readonly unfinished: readonly string[] } = { unfinished: [] };
     try {

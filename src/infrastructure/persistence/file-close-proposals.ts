@@ -19,8 +19,10 @@ export class FileCloseProposals implements CloseProposals {
   put(task: TaskId, proposal: CloseProposal): void {
     writeYamlAtomic(this.layout.closeProposal(task.toString()), {
       schemaVersion: 1,
-      change: proposal.change,
-      ...(proposal.project === undefined ? {} : { project: proposal.project.value }),
+      kind: proposal.kind,
+      ...(proposal.kind === 'change-completed'
+        ? { change: proposal.change, ...(proposal.project === undefined ? {} : { project: proposal.project.value }) }
+        : {}),
       completedAt: proposal.completedAt.toISOString(),
       session: proposal.session.value,
     });
@@ -60,15 +62,23 @@ export class FileCloseProposals implements CloseProposals {
       return undefined;
     }
     const v = value as Record<string, unknown>;
-    if (typeof v['change'] !== 'string' || typeof v['completedAt'] !== 'string' || typeof v['session'] !== 'string') {
+    if (typeof v['completedAt'] !== 'string' || typeof v['session'] !== 'string') {
       return undefined;
     }
     try {
+      const when = { completedAt: Timestamp.parse(v['completedAt']), session: SessionId.parse(v['session']) };
+      if (v['kind'] === 'plan-done') {
+        return { kind: 'plan-done', ...when };
+      }
+      // A file written before kinds were kept is a completed change.
+      if ((v['kind'] !== undefined && v['kind'] !== 'change-completed') || typeof v['change'] !== 'string') {
+        return undefined;
+      }
       return {
+        kind: 'change-completed',
         change: v['change'],
         ...(typeof v['project'] === 'string' ? { project: ProjectId.parse(v['project']) } : {}),
-        completedAt: Timestamp.parse(v['completedAt']),
-        session: SessionId.parse(v['session']),
+        ...when,
       };
     } catch {
       return undefined; // a proposal that does not parse is no proposal

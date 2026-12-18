@@ -88,6 +88,7 @@ describe('tasks in git worktrees, sessions in the main working copy', () => {
     await emt(worktrees.a, 'task', 'new', 'Feature A');
     expect((await emt(worktrees.a, 'estimate', 'save', 'plan.yaml')).code).toBe(0);
     expect((await emt(worktrees.a, 'start', '--at', ago(60))).code).toBe(0);
+    expect((await emt(main, 'attach', 'T-1', '--session', 's1')).code).toBe(0);
 
     expect(JSON.parse((await emt(main, 'status', 'T-1', '--json')).stdout)).toMatchObject({ plan: { done: 50 } });
 
@@ -124,6 +125,7 @@ describe('tasks in git worktrees, sessions in the main working copy', () => {
     await emt(worktree, 'task', 'new', 'Feature C');
     await emt(worktree, 'estimate', 'save', 'plan.yaml');
     expect((await emt(worktree, 'start', '--at', ago(60))).code).toBe(0);
+    expect((await emt(main, 'attach', 'T-1', '--session', 's1')).code).toBe(0);
     expect(JSON.parse((await emt(main, 'status', 'T-1', '--json')).stdout)).toMatchObject({ plan: { done: 0 } });
 
     const inWorktree = join(worktree, 'openspec', 'changes', 'feature-c');
@@ -151,6 +153,7 @@ describe('tasks in git worktrees, sessions in the main working copy', () => {
     await emt(worktrees.a, 'task', 'new', 'Feature A');
     await emt(worktrees.a, 'estimate', 'save', 'plan.yaml');
     expect((await emt(worktrees.a, 'start', '--at', ago(60))).code).toBe(0);
+    expect((await emt(main, 'attach', 'T-1', '--session', 's1')).code).toBe(0);
     const revised = await emt(main, 'estimate', 'revise', join(worktrees.a, 'plan2.yaml'), '--reason', 'b dropped', '--category', 'missed-analysis', '--spent', 'exclude', '--lost-from', ago(30));
     expect(revised.code).toBe(0);
 

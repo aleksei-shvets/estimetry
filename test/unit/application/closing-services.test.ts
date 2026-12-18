@@ -204,10 +204,10 @@ describe('the records of a revision', () => {
     const excluded = [{ project: 'api', archives: [{ change: 'a', archivedOn: '2026-10-27' }] }];
     proposals.putPlain('T-1', { change: 'b', project: 'api', completedAt: time('11:00').toISOString(), session: 's1' });
     records.dropProposal(t, excluded);
-    expect(proposals.peek(TaskId.parse('T-1'))?.change).toBe('b');
+    expect(proposals.plain('T-1')?.change).toBe('b');
     proposals.putPlain('T-1', { change: 'a', project: 'web', completedAt: time('11:00').toISOString(), session: 's1' });
     records.dropProposal(t, excluded);
-    expect(proposals.peek(TaskId.parse('T-1'))?.change).toBe('a');
+    expect(proposals.plain('T-1')?.change).toBe('a');
     proposals.putPlain('T-1', { change: 'a', completedAt: time('11:00').toISOString(), session: 's1' });
     records.dropProposal(t, excluded);
     expect(proposals.peek(TaskId.parse('T-1'))).toBeUndefined();
