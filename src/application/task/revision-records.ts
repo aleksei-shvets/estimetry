@@ -37,10 +37,13 @@ export class RevisionRecords {
   /** A proposal to close about a change that was rolled back would ask about work thrown away. */
   dropProposal(task: Task, excluded: readonly ExcludedArchives[]): void {
     const pending = this.proposals.peek(task.id);
+    if (pending?.kind !== 'change-completed') {
+      return; // a proposal by a done plan names no change
+    }
     const about = (project: ExcludedArchives) =>
-      (pending?.project === undefined || pending.project.value === project.project) &&
-      project.archives.some((archive) => archive.change === pending?.change);
-    if (pending !== undefined && excluded.some(about)) {
+      (pending.project === undefined || pending.project.value === project.project) &&
+      project.archives.some((archive) => archive.change === pending.change);
+    if (excluded.some(about)) {
       this.proposals.remove(task.id);
     }
   }

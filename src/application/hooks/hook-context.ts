@@ -14,6 +14,7 @@ export const ESTIMATE_REMINDER = `estimetry: before you name an effort or a dead
 
 const START = skillMention('emt-start');
 const CLOSE = skillMention('emt-close');
+const EXTRA = skillMention('emt-extra');
 const NO_TASK = `estimetry: no task is in progress in this project, so the time of this session is not counted. Start one with ${START}.`;
 
 /** The copy of the session was set up by an older estimetry (claude-code-hooks spec): the agent suggests, never runs, `emt upgrade`. */
@@ -51,19 +52,39 @@ export function sessionStartContext(input: {
       budget,
     );
   }
+  const [only, ...others] = input.candidates;
+  if (only !== undefined && others.length === 0) {
+    // The command goes last and must survive the limit: a long title is shortened instead.
+    const ask =
+      '" is in progress in this project, but this session is not counted for it. ' +
+      `Ask the user whether this session works on it; if it does, run: emt attach ${only.id} --session ${input.session.value}`;
+    const head = `estimetry: task ${only.id} "`;
+    const room = budget - head.length - ask.length;
+    const title = only.title.length <= room ? only.title : `${only.title.slice(0, Math.max(0, room - 1))}…`;
+    return cut(`${head}${title}${ask}`, budget);
+  }
   if (input.candidates.length > 1) {
     // The command goes last and must survive the limit: the list of tasks is shortened instead.
     const ask = `. Ask the user which one this session serves, then run: emt attach <task> --session ${input.session.value}`;
     const head = 'estimetry: several tasks are in progress in this project: ';
-    const all = input.candidates.map((task) => `${task.id} "${task.title}"`);
-    let shown = all.length;
-    const list = () => `${all.slice(0, shown).join(', ')}${shown < all.length ? ` and ${all.length - shown} more (emt task list)` : ''}`;
-    while (shown > 1 && head.length + list().length + ask.length > budget) {
-      shown -= 1;
-    }
-    return cut(`${head}${list()}${ask}`, budget);
+    const list = shortList(
+      input.candidates.map((task) => `${task.id} "${task.title}"`),
+      budget - head.length - ask.length,
+      ' (emt task list)',
+    );
+    return cut(`${head}${list}${ask}`, budget);
   }
   return NO_TASK;
+}
+
+/** Items joined with commas, as many as fit in `room`, at least one; the rest are counted (`and N more`). */
+function shortList(all: readonly string[], room: number, more = ''): string {
+  let shown = all.length;
+  const list = () => `${all.slice(0, shown).join(', ')}${shown < all.length ? ` and ${all.length - shown} more${more}` : ''}`;
+  while (shown > 1 && list().length > room) {
+    shown -= 1;
+  }
+  return list();
 }
 
 /**
@@ -87,6 +108,36 @@ export function closeProposalText(input: {
       (plan.length === 0 ? '' : `; ${plan.join(', ')}`) +
       `. If it was the last change of the task, ask the user whether to close it (${CLOSE}); close only after they agree.`,
   );
+}
+
+/**
+ * The plan of the task is 100% done by a checkpoint, though not all its changes
+ * are archived (task-closing spec). No fact: a prompt does not read the journal.
+ */
+export function planDoneText(task: string): string {
+  return cut(
+    `estimetry: the plan of task ${task} is 100% done: every change of its estimate has all its checkboxes ticked, though not all are archived. ` +
+      `Ask the user whether the task is finished (${CLOSE}); close only after they agree. If work goes on beyond the plan, record it with ${EXTRA}.`,
+  );
+}
+
+/**
+ * The session moves changes outside the plan of its task (session-binding spec,
+ * "Работа вне плана задачи"). The commands go last and survive the limit: the list of changes is shortened instead.
+ */
+export function outsidePlanText(input: {
+  readonly task: string;
+  readonly changes: readonly string[];
+  readonly session: SessionId;
+  /** Characters left for this text when other lines go with it. */
+  readonly budget?: number;
+}): string {
+  const budget = input.budget ?? MAX_CONTEXT_LENGTH;
+  const head = 'estimetry: this session is moving change ';
+  const ask =
+    `, which is not in the plan of task ${input.task}. Ask the user: if it is part of ${input.task}, record it with ${EXTRA}; ` +
+    `if it is separate work, start a task for it (${START}) and run: emt attach <task> --session ${input.session.value}.`;
+  return cut(`${head}${shortList(input.changes, budget - head.length - ask.length)}${ask}`, budget);
 }
 
 function duration(minutes: number): string {

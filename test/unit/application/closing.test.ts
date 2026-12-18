@@ -166,7 +166,7 @@ describe('close', () => {
   it('unbinds the sessions of the task at the closing moment, and the pending proposal goes', () => {
     startedTask();
     bindings.update(SessionId.parse('s1'), () => ({ session: SessionId.parse('s1'), project: ProjectId.parse('api'), root: ROOT, task: TaskId.parse('T-1'), since: time('09:00'), everBound: true }));
-    closing.proposals.put(TaskId.parse('T-1'), { change: 'a', completedAt: time('09:40'), session: SessionId.parse('s1') });
+    closing.proposals.put(TaskId.parse('T-1'), { kind: 'change-completed', change: 'a', completedAt: time('09:40'), session: SessionId.parse('s1') });
     app.closing.close({});
     expect(bindings.plain('s1')).toMatchObject({ closedTask: 'T-1', everBound: true });
     expect(bindings.plain('s1')?.task).toBeUndefined();

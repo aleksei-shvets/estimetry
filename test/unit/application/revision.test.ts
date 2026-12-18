@@ -151,7 +151,7 @@ describe('revising the estimate', () => {
 
   it('takes the rolled back change out of the plan and of the completed changes, and drops the proposal about it', () => {
     startedTask();
-    closing.proposals.put(TaskId.parse('T-1'), { change: 'auth', completedAt: time('10:00'), session: SessionId.parse('s1') });
+    closing.proposals.put(TaskId.parse('T-1'), { kind: 'change-completed', change: 'auth', completedAt: time('10:00'), session: SessionId.parse('s1') });
     expect(app.measuring.status({}).plan?.done).toBe(50);
     revise();
     const status = app.measuring.status({});
@@ -218,9 +218,9 @@ describe('revising the estimate', () => {
 
   it('keeps a proposal about a change of the same name in another project', () => {
     startedTask();
-    closing.proposals.put(TaskId.parse('T-1'), { change: 'auth', project: ProjectId.parse('web'), completedAt: time('10:00'), session: SessionId.parse('s1') });
+    closing.proposals.put(TaskId.parse('T-1'), { kind: 'change-completed', change: 'auth', project: ProjectId.parse('web'), completedAt: time('10:00'), session: SessionId.parse('s1') });
     revise();
-    expect(closing.proposals.peek(TaskId.parse('T-1'))?.project?.value).toBe('web');
+    expect(closing.proposals.plain('T-1')?.project).toBe('web');
   });
 
   it('renegotiates after a revision with the counted fact', () => {

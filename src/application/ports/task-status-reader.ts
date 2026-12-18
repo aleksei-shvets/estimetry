@@ -15,6 +15,8 @@ export interface TaskSummary {
   readonly groups?: readonly string[];
   /** The changes of the task as its snapshot keeps them (`Task.changes`): they pick its working copy. */
   readonly changes?: readonly string[];
+  /** Changes named by its extra works: its own besides the groups, never work outside its plan. */
+  readonly extraChanges?: readonly string[];
   /** Archived changes revisions took out of the plan: never a completion. */
   readonly exclusions?: PlanExclusions;
 }

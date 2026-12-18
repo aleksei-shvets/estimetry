@@ -87,7 +87,7 @@ export class InMemoryCloseProposals implements CloseProposals {
   /** The pending proposal of a task in plain values, for assertions. */
   plain(task: string): { change: string; project?: string; completedAt: string; session: string } | undefined {
     const proposal = this.pending.get(task);
-    return proposal === undefined
+    return proposal?.kind !== 'change-completed'
       ? undefined
       : {
           change: proposal.change,
@@ -100,6 +100,7 @@ export class InMemoryCloseProposals implements CloseProposals {
   /** A proposal from plain values, as a test writes it. */
   putPlain(task: string, proposal: { change: string; project?: string; completedAt: string; session: string }): void {
     this.pending.set(task, {
+      kind: 'change-completed',
       change: proposal.change,
       ...(proposal.project === undefined ? {} : { project: ProjectId.parse(proposal.project) }),
       completedAt: Timestamp.parse(proposal.completedAt),

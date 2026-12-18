@@ -33,10 +33,14 @@ export class YamlProgressState implements ProgressState {
       }
       directories[project] = list as string[];
     }
-    return { directories };
+    return { directories, ...((value as Record<string, unknown>)['planDoneProposed'] === true ? { planDoneProposed: true } : {}) };
   }
 
   write(task: TaskId, seen: ProgressSeen): void {
-    writeYamlAtomic(this.layout.taskProgress(task.toString()), { schemaVersion: PROGRESS_SCHEMA_VERSION, directories: seen.directories });
+    writeYamlAtomic(this.layout.taskProgress(task.toString()), {
+      schemaVersion: PROGRESS_SCHEMA_VERSION,
+      directories: seen.directories,
+      ...(seen.planDoneProposed === true ? { planDoneProposed: true } : {}),
+    });
   }
 }

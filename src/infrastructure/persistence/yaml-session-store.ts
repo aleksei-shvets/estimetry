@@ -1,5 +1,5 @@
 import { readdirSync } from 'node:fs';
-import type { CheckpointState, CheckpointStatus } from '../../application/ports/checkpoint-state.js';
+import type { CheckpointState, CheckpointStatus, PlanWatch } from '../../application/ports/checkpoint-state.js';
 import { carryOver, type SessionBinding, type SessionBindings } from '../../application/ports/session-bindings.js';
 import { SessionId } from '../../domain/measurement/session-id.js';
 import { readYaml, writeYamlAtomic } from '../fs/atomic-yaml.js';
@@ -64,11 +64,47 @@ export class YamlCheckpointState implements CheckpointState {
       ...(v['reminderPending'] === true ? { reminderPending: true } : {}),
       ...(v['configReported'] === true ? { configReported: true } : {}),
       ...(typeof v['lastSeenAt'] === 'string' ? { lastSeenAt: v['lastSeenAt'] } : {}),
+      ...optionalWatch(parseWatch(v['planWatch'])),
     };
   }
 
   write(session: SessionId, status: CheckpointStatus): void {
-    writeYamlAtomic(this.layout.sessionCheckpoints(session.value), { schemaVersion: SESSION_SCHEMA_VERSION, ...status });
+    const { planWatch, ...rest } = status;
+    writeYamlAtomic(this.layout.sessionCheckpoints(session.value), {
+      schemaVersion: SESSION_SCHEMA_VERSION,
+      ...rest,
+      ...(planWatch === undefined ? {} : { planWatch: { ...planWatch, task: planWatch.task.toString() } }),
+    });
+  }
+}
+
+function optionalWatch(planWatch: PlanWatch | undefined): { planWatch?: PlanWatch } {
+  return planWatch === undefined ? {} : { planWatch };
+}
+
+/** A watch that does not parse is no watch: the next checkpoint only remembers its plan, as a first one does. */
+function parseWatch(value: unknown): PlanWatch | undefined {
+  if (typeof value !== 'object' || value === null) {
+    return undefined;
+  }
+  const v = value as Record<string, unknown>;
+  const ticks = v['ticks'];
+  const names = (list: unknown): list is string[] => Array.isArray(list) && list.every((item) => typeof item === 'string');
+  if (
+    typeof v['task'] !== 'string' ||
+    typeof ticks !== 'object' ||
+    ticks === null ||
+    Array.isArray(ticks) ||
+    !Object.values(ticks).every((done) => typeof done === 'number') ||
+    !names(v['asked']) ||
+    !names(v['pending'])
+  ) {
+    return undefined;
+  }
+  try {
+    return { task: TaskId.parse(v['task']), ticks: ticks as Record<string, number>, asked: v['asked'], pending: v['pending'] };
+  } catch {
+    return undefined;
   }
 }
 
@@ -120,6 +156,7 @@ function parseBinding(value: unknown): SessionBinding | undefined {
         ? { tasks: (v['tasks'] as string[]).map((task) => TaskId.parse(task)) }
         : {}),
       ...(v['everBound'] === true ? { everBound: true } : {}),
+      ...(v['sawNoTask'] === true ? { sawNoTask: true } : {}),
     };
   } catch {
     return undefined;

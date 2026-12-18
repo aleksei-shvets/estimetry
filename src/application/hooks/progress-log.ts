@@ -22,6 +22,21 @@ export class ProgressLog {
       : { seen: cached, cached: true };
   }
 
+  /** Whether the proposal by a done plan was made, by the cache alone: without a cache there is nothing to drop. */
+  planDoneProposed(task: TaskId): boolean {
+    return this.state.read(task)?.planDoneProposed === true;
+  }
+
+  /**
+   * Marks or drops the proposal by a done plan. The directories go along as
+   * they are known, from the journal when the cache is lost, so the mark never
+   * hides an archive directory from the next look.
+   */
+  markPlanDone(task: TaskId, proposed: boolean): void {
+    const { directories } = this.seen(task).seen;
+    this.state.write(task, { directories, ...(proposed ? { planDoneProposed: true } : {}) });
+  }
+
   /** Journal first, then the cache: a crash in between repeats a record, it never loses one. */
   record(task: TaskId, records: readonly ProgressRecord[], seen: ProgressSeen | undefined): void {
     for (const record of records) {

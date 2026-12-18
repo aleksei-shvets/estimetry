@@ -13,3 +13,8 @@ export function cut(text: string, limit = MAX_CONTEXT_LENGTH): string {
   const open = head.lastIndexOf('{{');
   return `${open > head.lastIndexOf('}}') ? head.slice(0, open) : head}…`;
 }
+
+/** Characters the lines take with a line break after each. */
+export function lengthOf(lines: readonly string[]): number {
+  return lines.reduce((sum, line) => sum + line.length + 1, 0);
+}

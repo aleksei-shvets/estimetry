@@ -11,6 +11,7 @@ import { EstimatePart } from '../../src/domain/estimate/estimate-part.js';
 import { EstimateRevision } from '../../src/domain/estimate/estimate-revision.js';
 import { ThreePointEstimate } from '../../src/domain/estimate/three-point-estimate.js';
 import { SessionId } from '../../src/domain/measurement/session-id.js';
+import { Extra } from '../../src/domain/measurement/extra.js';
 import { Project } from '../../src/domain/project/project.js';
 import { ProjectId } from '../../src/domain/project/project-id.js';
 import { Author } from '../../src/domain/shared/author.js';
@@ -58,6 +59,31 @@ describe('YamlSessionStore and YamlCheckpointState', () => {
     expect(store.update(s1, () => undefined)?.task?.toString()).toBe('T-1');
     writeFileSync(layout.sessionBinding('s1'), 'session: [');
     expect(store.get(s1)).toBeUndefined();
+  });
+
+  it('keeps the mark that the session saw no task in progress; a binding written before it reads without it', () => {
+    const layout = new StorageLayout(join(tempDir(), 'home'));
+    const store = new YamlSessionStore(layout);
+    store.update(s1, () => ({ session: s1, project: ProjectId.parse('api'), root: '/work/api', checkedAt: Timestamp.parse('2026-10-27T09:00:00.000Z'), sawNoTask: true }));
+    expect(parse(readFileSync(layout.sessionBinding('s1'), 'utf8'))).toMatchObject({ sawNoTask: true });
+    expect(store.get(s1)?.sawNoTask).toBe(true);
+    writeFileSync(layout.sessionBinding('s1'), stringify({ schemaVersion: 1, session: 's1', project: 'api', root: '/work/api', checkedAt: '2026-10-27T09:00:00.000Z' }));
+    expect(plainOf(store.get(s1) as SessionBinding)).toEqual({ session: 's1', project: 'api', root: '/work/api', checkedAt: '2026-10-27T09:00:00.000Z' });
+  });
+
+  it('keeps the watch of the plan of a session; a state written before it, or a broken watch, reads without it', () => {
+    const layout = new StorageLayout(join(tempDir(), 'home'));
+    const state = new YamlCheckpointState(layout);
+    const planWatch = { task: TaskId.parse('T-13'), ticks: { own: 3, fixes: 5 }, asked: ['fixes'], pending: ['fixes'] };
+    state.write(s1, { lastAt: '2026-12-14T10:00:00.000Z', planWatch });
+    expect(parse(readFileSync(layout.sessionCheckpoints('s1'), 'utf8'))).toMatchObject({ planWatch: { task: 'T-13', ticks: { own: 3, fixes: 5 } } });
+    const read = state.read(s1);
+    expect(read.planWatch?.task.toString()).toBe('T-13');
+    expect(read.planWatch).toMatchObject({ ticks: { own: 3, fixes: 5 }, asked: ['fixes'], pending: ['fixes'] });
+    writeFileSync(layout.sessionCheckpoints('s1'), stringify({ schemaVersion: 1, lastAt: '2026-12-14T10:00:00.000Z', reminderPending: true }));
+    expect(state.read(s1)).toEqual({ lastAt: '2026-12-14T10:00:00.000Z', reminderPending: true });
+    writeFileSync(layout.sessionCheckpoints('s1'), stringify({ schemaVersion: 1, planWatch: { task: 'T-13', ticks: { own: 'x' }, asked: [], pending: [] } }));
+    expect(state.read(s1)).toEqual({});
   });
 
   it('a binding changed in another process is not undone by checkpoint writes from parallel hooks', async () => {
@@ -127,6 +153,24 @@ describe('FileTaskStatusReader', () => {
     expect(reader.summary(TaskId.parse('T-1'))).toMatchObject({ title: 'One', status: 'in-progress', projects: [api], id: TaskId.parse('T-1') });
     expect(reader.inProgress(api).map((t) => t.id.toString())).toEqual(['T-1']);
     expect(reader.summary(TaskId.parse('T-9'))).toBeUndefined();
+  });
+
+  it('names the changes of the extra works of a task, each once, and none for a task without them', () => {
+    const layout = new StorageLayout(join(tempDir(), 'home'));
+    const tasks = new FileTaskRepository(layout);
+    const meta = (n: number) => ({ id: `m${n}`, at: Timestamp.parse('2026-10-27T10:00:00.000Z'), author: Author.of('a') });
+    const api = ProjectId.parse('api');
+    const task = Task.create({ id: tasks.nextId(), title: 'One', type: TaskType.of('feature', DEFAULT_TASK_TYPES), project: api }, meta(1));
+    task.start(api, meta(2));
+    tasks.save(task);
+    const reader = new FileTaskStatusReader(layout);
+    expect(reader.summary(task.id)).not.toHaveProperty('extraChanges');
+    const again = tasks.find(task.id) as Task;
+    again.recordExtra(Extra.of({ category: 'rework', description: 'a', change: 'hotfix' }), meta(3));
+    again.recordExtra(Extra.of({ category: 'rework', description: 'b', change: 'hotfix' }), meta(4));
+    again.recordExtra(Extra.of({ category: 'rework', description: 'c' }), meta(5));
+    tasks.save(again);
+    expect(reader.summary(task.id)?.extraChanges).toEqual(['hotfix']);
   });
 });
 
@@ -300,5 +344,16 @@ describe('archive listing and the progress cache', () => {
     writeFileSync(layout.taskProgress('T-1'), 'directories: { api: [1] }\n');
     expect(state.read(TaskId.parse('T-1'))).toBeUndefined();
     expect(() => TaskId.parse('../x')).toThrow(); // a path never reaches the store: it is no TaskId
+  });
+
+  it('keeps the mark of a proposal by a done plan; a cache written before it reads without it', () => {
+    const layout = new StorageLayout(tempDir('progress-'));
+    const state = new YamlProgressState(layout);
+    state.write(TaskId.parse('T-1'), { directories: { api: [] }, planDoneProposed: true });
+    expect(state.read(TaskId.parse('T-1'))).toEqual({ directories: { api: [] }, planDoneProposed: true });
+    state.write(TaskId.parse('T-1'), { directories: { api: [] } });
+    expect(readFileSync(layout.taskProgress('T-1'), 'utf8')).not.toContain('planDoneProposed');
+    writeFileSync(layout.taskProgress('T-1'), 'schemaVersion: 1\ndirectories: { api: [a] }\n');
+    expect(state.read(TaskId.parse('T-1'))).toEqual({ directories: { api: ['a'] } });
   });
 });

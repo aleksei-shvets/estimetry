@@ -86,7 +86,7 @@ describe('hook budgets on a large store', () => {
     const proposals = new FileCloseProposals(layout);
     const proposing = median(
       Array.from({ length: 5 }, () => {
-        proposals.put(TaskId.parse('T-1'), { change: 'change-1', completedAt: Timestamp.parse(new Date().toISOString()), session: SessionId.parse('live') });
+        proposals.put(TaskId.parse('T-1'), { kind: 'change-completed', change: 'change-1', completedAt: Timestamp.parse(new Date().toISOString()), session: SessionId.parse('live') });
         return run('UserPromptSubmit', { prompt: 'go' });
       }),
     ) - node;
@@ -212,5 +212,66 @@ describe('hook budgets on a large store', () => {
     expect(background).toBeLessThan(300);
     expect(prompt).toBeLessThan(300);
     expect(checkpoint).toBeLessThan(300);
+  }, 180_000);
+
+  it('stays within the budgets when a checkpoint of a plan of 40 changes finds work outside the plan, and the prompt asks', () => {
+    const cli = cliSandbox();
+    const repo = cli.repo('core');
+    execFileSync('git', ['init', '-q'], { cwd: repo });
+    const changes = join(repo, 'openspec', 'changes');
+    mkdirSync(join(changes, 'archive'), { recursive: true });
+    for (let i = 0; i < 40; i++) {
+      mkdirSync(join(changes, `change-${i}`), { recursive: true });
+      writeFileSync(join(changes, `change-${i}`, 'tasks.md'), `${'- [x] done\n'.repeat(5)}${'- [ ] open\n'.repeat(5)}`);
+    }
+    mkdirSync(join(repo, '.estimetry'), { recursive: true });
+    writeFileSync(join(repo, '.estimetry', 'config.yaml'), 'schemaVersion: 1\nproject: core\nflow: openspec\n');
+    const layout = new StorageLayout(cli.home);
+    mkdirSync(cli.home, { recursive: true });
+    writeFileSync(layout.configFile, 'schemaVersion: 1\nauthor:\n  id: dev@example.com\n');
+    const core = ProjectId.parse('core');
+    new FileProjectRepository(layout).addIfAbsent(Project.register({ id: core, name: 'core', path: repo }, Author.of('dev@example.com'), Timestamp.fromMillis(0)));
+    const tasks = new FileTaskRepository(layout);
+    let n = 0;
+    const meta = () => ({ id: `m-${++n}`, at: Timestamp.parse('2026-12-14T08:00:00.000Z'), author: Author.of('dev@example.com') });
+    const task = Task.create({ id: tasks.nextId(), title: 'BHUB-851', type: TaskType.of('feature', DEFAULT_TASK_TYPES), project: core }, meta());
+    const part = EstimatePart.of({ id: 'own', name: 'own', group: 'change-0', hours: ThreePointEstimate.of({ optimistic: 1, likely: 2, pessimistic: 3 }) });
+    task.saveEstimate(Estimate.of({ parts: [part] }), undefined, meta());
+    task.start(core, meta());
+    tasks.save(task);
+    const live = SessionId.parse('live');
+    new YamlSessionStore(layout).update(live, () => ({ session: live, project: core, root: repo, task: task.id, since: Timestamp.parse('2026-12-14T08:00:00.000Z'), everBound: true }));
+    // The previous checkpoint saw fewer ticks in every change: each of the other 39 has moved outside the plan.
+    const ticks = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`change-${i}`, 0]));
+    const state = new YamlCheckpointState(layout);
+    const run = (event: string, extra: Record<string, unknown> = {}) =>
+      timed(process.execPath, [join(cli.bin, 'estimetry'), 'hook', 'claude-code', event], {
+        cwd: repo,
+        env: cli.env,
+        input: JSON.stringify({ session_id: 'live', cwd: repo, prompt_id: 'p', ...extra }),
+      });
+    const node = median(Array.from({ length: 10 }, () => timed(process.execPath, ['-e', '0'], { cwd: repo, env: cli.env })));
+    const checkpoints: number[] = [];
+    const prompts: number[] = [];
+    for (let i = 0; i < 5; i++) {
+      state.write(live, { lastAt: '2026-12-14T08:00:00.000Z', planWatch: { task: task.id, ticks, asked: [], pending: [] } });
+      checkpoints.push(run('PostToolUse', { tool_name: 'Read', tool_use_id: 'x', duration_ms: 3 }));
+      expect(state.read(live).planWatch?.pending).toHaveLength(39);
+      const started = performance.now();
+      const out = execFileSync(process.execPath, [join(cli.bin, 'estimetry'), 'hook', 'claude-code', 'UserPromptSubmit'], {
+        cwd: repo,
+        env: cli.env,
+        input: JSON.stringify({ session_id: 'live', cwd: repo, prompt_id: 'p', prompt: 'go' }),
+        encoding: 'utf8',
+      });
+      prompts.push(performance.now() - started);
+      expect(out).toContain('this session is moving change change-1, change-10');
+    }
+    const checkpoint = median(checkpoints) - node;
+    const prompt = median(prompts) - node;
+    console.log(`hook budget with a plan of 40 changes, ms beyond node start: checkpoint finding work outside the plan ${checkpoint.toFixed(0)}, prompt asking ${prompt.toFixed(0)}`);
+    // The same budgets as for a checkpoint and a prompt: 150 ms, CI machines get twice as much.
+    expect(checkpoint).toBeLessThan(300);
+    expect(prompt).toBeLessThan(300);
   }, 180_000);
 });

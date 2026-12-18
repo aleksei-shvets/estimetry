@@ -74,14 +74,16 @@ export class ChangeCompletions {
         changed = true;
       }
     }
-    this.progress.record(task.id, records, changed ? { directories } : undefined);
+    // The mark of a proposal by a done plan lives in the same cache and outlives this write.
+    this.progress.record(task.id, records, changed ? { ...seen, directories } : undefined);
     // The latest exact completion is the one to ask about; approximate ones are old work.
     const exact = records
       .filter((record): record is ChangeCompleted => record.type === 'change.completed' && !record.data.approximate)
       .at(-1);
     if (exact !== undefined && session !== undefined && this.proposals !== undefined) {
       const completedAt = Timestamp.parse(exact.data.completedAt);
-      this.proposals.put(task.id, { change: exact.data.change, project: ProjectId.parse(exact.data.project), completedAt, session });
+      const change = exact.data.change;
+      this.proposals.put(task.id, { kind: 'change-completed', change, project: ProjectId.parse(exact.data.project), completedAt, session });
     }
   }
 

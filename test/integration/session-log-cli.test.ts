@@ -69,6 +69,8 @@ beforeEach(async () => {
   expect((await emt('init', '--no-interactive')).code).toBe(0);
   await emt('task', 'new', 'Payments');
   expect((await emt('start', '--at', ago(120))).code).toBe(0);
+  // The session is attached: a session never binds by itself to a task it did not see started.
+  expect((await emt('attach', 'T-1', '--session', 's1')).code).toBe(0);
   pastActivity();
 });
 
@@ -133,6 +135,10 @@ describe('the log of a session', () => {
 
 describe('the log of a Codex session', () => {
   const CODEX = '01a162ca-f1f0-7da1-9125-c703441d95a4';
+
+  beforeEach(async () => {
+    expect((await emt('attach', 'T-1', '--session', CODEX)).code).toBe(0);
+  });
 
   function codexHook(event: string, payload: Record<string, unknown> = {}) {
     const result = spawnSync(process.execPath, [join(cli.bin, 'estimetry'), 'hook', 'codex', event], {

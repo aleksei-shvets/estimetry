@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { SessionImportRequest } from '../../../src/application/task/import-session-logs.js';
 import { PendingProposal } from '../../../src/application/hooks/pending-proposal.js';
+import { sessionStartContext } from '../../../src/application/hooks/hook-context.js';
 import { RecentSessions } from '../../../src/application/hooks/recent-sessions.js';
 import { SessionEndImport } from '../../../src/application/hooks/session-end-import.js';
 import type { SessionBinding } from '../../../src/application/ports/session-bindings.js';
@@ -28,7 +29,7 @@ describe('a pending proposal to close a task', () => {
       loads += 1;
       return { of: plan };
     });
-    proposals.put(TaskId.parse('T-1'), { change: 'add-x', completedAt: at('10:00'), session: SessionId.parse('s1') });
+    proposals.put(TaskId.parse('T-1'), { kind: 'change-completed', change: 'add-x', completedAt: at('10:00'), session: SessionId.parse('s1') });
     return { proposals, state, proposal, loads: () => loads };
   }
 
@@ -116,5 +117,23 @@ describe('the import of the log at the end of a session', () => {
     const without = setup({ session: SessionId.parse('s1'), project: ProjectId.parse('api'), root: '/work/api', task: TaskId.parse('T-1') }, [summary('T-1', 'in-progress')], false);
     await without.end.run(CLAUDE, s1, undefined);
     expect(without.imports).toEqual([]);
+  });
+});
+
+describe('the status line of a session not attached to the only task in progress', () => {
+  const only = (title: string): TaskSummary => ({ id: TaskId.parse('T-13'), title, status: 'in-progress', projects: [ProjectId.parse('core')] });
+
+  it('names the task and the command with the session id', () => {
+    expect(sessionStartContext({ session: s1, candidates: [only('regulations-out-of-catalog')] })).toBe(
+      'estimetry: task T-13 "regulations-out-of-catalog" is in progress in this project, but this session is not counted for it. ' +
+        'Ask the user whether this session works on it; if it does, run: emt attach T-13 --session s1',
+    );
+  });
+
+  it('shortens a long title, never the command, to the budget', () => {
+    const text = sessionStartContext({ session: s1, candidates: [only('x'.repeat(2000))], budget: 400 });
+    expect(text.length).toBeLessThanOrEqual(400);
+    expect(text).toMatch(/x…" is in progress/);
+    expect(text.endsWith('run: emt attach T-13 --session s1')).toBe(true);
   });
 });

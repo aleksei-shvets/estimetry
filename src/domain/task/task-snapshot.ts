@@ -222,6 +222,15 @@ export function snapshotOf(s: TaskState, version: { readonly count: number; read
   };
 }
 
+/**
+ * The changes named by the extra works of a task (`emt extra --change`), each
+ * once: with the groups of its estimate they are its own changes, never work outside its plan.
+ */
+export function snapshotExtraChanges(snapshot: Pick<TaskSnapshot, 'extras'>): readonly string[] {
+  const changes = snapshot.extras.flatMap((extra) => (extra.change === undefined ? [] : [extra.change]));
+  return [...new Set(changes)];
+}
+
 /** The schema that keeps the changes of a task. */
 const CHANGES_SINCE_SCHEMA = 4;
 

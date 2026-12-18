@@ -13,9 +13,10 @@ import type { ProjectId } from '../../domain/project/project-id.js';
 import type { TaskId } from '../../domain/task/task-id.js';
 
 /**
- * The task of a commit (commit-tracking spec): the only task in progress of
- * the project, else the task of its session that was active last, within the
- * idle threshold.
+ * The task of a commit (commit-tracking spec): the session of the project that
+ * was active last, within the idle threshold, decides — its task in progress,
+ * or no task when it has none. Without an active session, the only task in
+ * progress of the project.
  */
 export class CommitTask {
   constructor(
@@ -25,26 +26,18 @@ export class CommitTask {
   ) {}
 
   of(project: ProjectId, now: Timestamp): TaskId | undefined {
-    // A commit right after closing belongs to the closed task, never to another one.
     const latest = this.bindings
       .ofProject(project)
       .map((binding) => ({ binding, seen: this.recent.lastSeen(binding.session) }))
       .filter(({ seen }) => this.recent.isRecent(seen, now))
       .sort((a, b) => (b.seen ?? 0) - (a.seen ?? 0))[0];
-    if (latest !== undefined && latest.binding.task === undefined && latest.binding.closedTask !== undefined) {
-      return undefined;
-    }
     const inProgress = this.tasks.inProgress(project);
-    if (inProgress.length === 1) {
-      return inProgress[0]?.id;
+    if (latest !== undefined) {
+      // A session without a task, unbound by closing or not attached yet, keeps its commit out of any task.
+      const task = latest.binding.task;
+      return task !== undefined && inProgress.some((known) => known.id.equals(task)) ? task : undefined;
     }
-    const active = this.bindings
-      .ofProject(project)
-      .filter((binding) => binding.task !== undefined && inProgress.some((task) => binding.task?.equals(task.id) === true))
-      .map((binding) => ({ binding, seen: this.recent.lastSeen(binding.session) }))
-      .filter(({ seen }) => this.recent.isRecent(seen, now))
-      .sort((a, b) => (b.seen ?? 0) - (a.seen ?? 0));
-    return active[0]?.binding.task;
+    return inProgress.length === 1 ? inProgress[0]?.id : undefined;
   }
 }
 
